@@ -16,7 +16,7 @@ any app.
 > [Corteil/badge-2024-software](https://github.com/Corteil/badge-2024-software)
 > has it, and the build and flash steps (Docker, `ghcr.io/emfcamp/esp_idf`)
 > are in the
-> [HDMI hexpansion's README](https://github.com/Corteil/rp2350-hdmi-hexpansion#badge-side-driver).
+> [HDMI hexpansion's README](https://github.com/Corteil/tildagon-HDMI-hextension#badge-side-driver).
 > In short:
 >
 > ```sh
