@@ -106,13 +106,17 @@ target, the shot counts and two items:
 - The list shows flash and every card with its shot count and free space. The
   dot marks where new shots go. OK makes the highlighted storage the target,
   and RIGHT opens its shots.
-- In the shot list (newest first), OK **views** the highlighted shot full
-  screen and RIGHT moves it to another storage (the save target if that's a
-  different one, otherwise the first other). Moved shots are renumbered into
-  the destination's sequence.
-- In the viewer, UP/DOWN flip to the previous or next shot, OK deletes the
-  shot after a second OK, RIGHT moves it, and LEFT or F goes back. The name,
-  position and key hints show for a few seconds after each key press.
+- In the shot list (newest first), UP/DOWN choose a shot and OK (or RIGHT)
+  opens it in the **viewer**. Nothing in the list changes a file. F goes back.
+- The viewer shows the shot full screen. LEFT and RIGHT show the previous and
+  next shot, OK opens the **options menu**, and F goes back to the list. The
+  name, position and key hints show for a few seconds after each key press.
+- The options menu has **Back to viewer** (highlighted when it opens),
+  **Move to** another storage (the save target if that's a different one,
+  otherwise the first other; moved shots are renumbered into the
+  destination's sequence) and **Delete**. UP/DOWN choose and OK picks; Move
+  and Delete ask for a second OK, and moving the highlight or F cancels that.
+  While the menu is open LEFT and RIGHT don't change the shot. F closes it.
 
 Shots are drawn straight from their PNG with `ctx.image()`, so there is no
 conversion step. Decoding needs roughly 500 KB of free heap; if the screen
@@ -267,6 +271,8 @@ grabbed and decoded with `zxing-cpp`, but not yet scanned by a phone camera.
 `tests/captive_test.py` (32 checks, in portal and in quiet mode: the hotspot's DNS
 answers, connectivity checks and redirects, run against a server started in the
 same mode),
+`tests/ui_test.py` (no badge needed: the Storage tile, viewer and options menu keys,
+and that a failed save never deletes shots) runs on any computer with `python3 tests/ui_test.py`.
 `tests/web_test.py` (about 90 checks: auth, lockout, the one-time sign-in code, path
 traversal, malformed requests, every action, live frames, concurrency, a silent
 client, leaks) and
