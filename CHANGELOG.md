@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.1.0
+
+- **Saving never deletes shots on a card.** A failed save used to delete the
+  oldest shot and retry on any error, card or flash, so a card pulled out or
+  swapped mid-save (EIO) could lose every shot on it. Now only badge flash
+  drops its oldest shot, and only when it is full (ENOSPC); any other failure
+  just reports "Failed" and leaves the shots alone.
+- **New viewer screen with an options menu.** In the shot list RIGHT no longer
+  moves the shot (it was easy to press while trying to open one): OK or RIGHT
+  opens the viewer. There LEFT/RIGHT flip through the shots, OK opens a menu
+  (Back to viewer, Move to ..., Delete; Move and Delete need a second OK) and
+  F goes back.
+- `tests/ui_test.py`: storage tile, viewer and save tests that run on a
+  computer.
+
 ## 1.0.1
 
 - Check for `display.get_framebuffer()` at start-up. On firmware without it

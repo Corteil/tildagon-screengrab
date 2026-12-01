@@ -14,7 +14,7 @@ they go to /screenshots in badge flash (oldest are deleted to keep
 MAX_INTERNAL). Open the app to move the flash shots onto the card or delete
 them, or press RIGHT for the storage tile: every storage with its shot count
 and free space, a choice of where new shots go, and a browser with a full
-screen viewer to view, delete or move single shots.
+screen viewer, whose options menu (OK) moves or deletes single shots.
 
 The frame comes from display.get_framebuffer() (240x240 RGB565,
 byte-swapped) and is written by pngenc.py as a compressed PNG, which the
@@ -88,6 +88,20 @@ WEBROWS = ("Server", "PIN", "Network", "AP pass", "Idle off", "Name")
 ICON_GREEN = (0.0, 0.85, 0.3)
 ICON_AMBER = (1.0, 0.75, 0.2)
 ICON_RED = (1.0, 0.3, 0.3)
+
+
+try:
+    from errno import ENOSPC
+except ImportError:  # pragma: no cover
+    ENOSPC = 28
+
+
+def _errno(e):
+    """The error number of an OSError, or None (MicroPython keeps it in args[0])."""
+    n = getattr(e, "errno", None)
+    if n is None and e.args and isinstance(e.args[0], int):
+        n = e.args[0]
+    return n
 
 
 def _uuid4():
@@ -272,7 +286,11 @@ class ScreenGrab(app.App):
         self._queue = []  # flash shots still to move
         self._moved = 0
         # Storage tile: face 0 is the main menu, face 1 the storage tile, whose
-        # level 0 lists storages and level 1 the shots on one of them.
+        # level 0 lists storages and level 1 the shots on one of them. Face 5
+        # is the viewer: one shot full screen, with an options menu on OK.
+        self._menu = False  # the viewer's options menu is open
+        self._msel = 0  # its highlighted row
+        self._mconfirm = False  # the highlighted action is waiting for a second OK
         self._face = 0
         self._lvl = 0
         self._stor = []  # (name, dir, shot count, free bytes)
@@ -280,7 +298,6 @@ class ScreenGrab(app.App):
         self._ssel = 0
         self._files = []
         self._fsel = 0
-        self._fconfirm = False
         self._vcheck = False  # sample the screen once the shown shot is drawn
         self._vdrawn = False
         self._ui_ms = 0  # how much longer the viewer overlay stays up
@@ -401,17 +418,20 @@ class ScreenGrab(app.App):
             os.remove(d + "/" + shots.pop(0))
         path = "%s/shot_%04d_%s.png" % (d, self._next_number(shots), _stamp())
         # statvfs on the badge flash takes ~700 ms, so don't ask how much room
-        # there is: write, and if it runs out, drop the oldest shot and retry.
+        # there is: write, and if flash runs out, drop its oldest shot and
+        # retry. Only for flash and only when it is full: on a card, or for any
+        # other error (a card pulled out mid-write gives EIO), the save just
+        # fails and every shot stays where it is.
         while True:
             try:
                 write_png(path, fb, self._mask)
                 return path, external
-            except OSError:
+            except OSError as e:
                 try:
                     os.remove(path)
                 except OSError:
                     pass
-                if not shots:
+                if external or not shots or _errno(e) != ENOSPC:
                     raise
                 os.remove(d + "/" + shots.pop(0))
 
@@ -604,11 +624,18 @@ class ScreenGrab(app.App):
     def _forget_file(self, d, name):
         """Keep the Storage tile's list straight when a shot goes away behind it."""
         self._cnt_ms = 0
-        if self._face == 1 and self._lvl >= 1 and self._stor and self._stor[self._ssel][1] == d and name in self._files:
+        viewing = self._face == 5 or (self._face == 1 and self._lvl >= 1)
+        if viewing and self._stor and self._stor[self._ssel][1] == d and name in self._files:
+            shown = self._face == 5 and self._files[self._fsel] == name
             self._files.remove(name)
             self._fsel = min(self._fsel, max(0, len(self._files) - 1))
             if not self._files:
+                if self._face == 5:
+                    self._close_view()
                 self._lvl = 1
+            elif shown:
+                self._menu, self._mconfirm = False, False
+                self._show()
 
     def web_delete(self, storage, name):
         path = self.web_shot_path(storage, name)
@@ -652,7 +679,7 @@ class ScreenGrab(app.App):
         """Move flash shots onto a card, oldest first, one per tick, whenever a
         card is mounted. It stays out of the way while the storage tile is
         open, and does nothing if you chose to save to flash."""
-        if not self._automove or self._face == 1 or self._queue or self._card_pref == "flash":
+        if not self._automove or self._face in (1, 5) or self._queue or self._card_pref == "flash":
             return
         now = time.ticks_ms()
         if time.ticks_diff(now, self._am_next) < 0:
@@ -1116,7 +1143,6 @@ class ScreenGrab(app.App):
 
     def _view_step(self, step):
         self._fsel = (self._fsel + step) % len(self._files)
-        self._fconfirm = False
         self.status = ""
         self._show()
 
@@ -1143,14 +1169,18 @@ class ScreenGrab(app.App):
             settings.save()
             self.status = ""
             return
+        if self._face == 5:  # viewer: F closes the menu, then leaves the viewer
+            if self._menu:
+                self._menu, self._mconfirm, self.status = False, False, ""
+                self._ui_ms = VIEW_UI_MS
+            else:
+                self._close_view()
+            return
         self.status = ""
-        self._fconfirm = False
         if self._face == 2:  # settings -> web
             self._face = 4
         elif self._face == 4:  # web -> capture
             self._face = 3
-        elif self._face == 1 and self._lvl == 2:
-            self._lvl = 1
         elif self._face == 1 and self._lvl == 1:
             self._lvl = 0
             self._scan_storages()
@@ -1188,58 +1218,106 @@ class ScreenGrab(app.App):
                     self._files = self._shots(d)[::-1]  # newest first
                     self._fsel, self._lvl, self.status = 0, 1, ""
             return
-        # levels 1 and 2: the shots on one storage, as a list and as a viewer
-        name, d, n, free = self._stor[self._ssel]
-        if self._lvl == 2 and self._vcheck and self._vdrawn:
-            self._check_view()
+        # level 1: the shots on one storage. Nothing here changes a file: OK
+        # (or RIGHT, "go in") opens the viewer, where the options menu is.
         if down:
-            if self._lvl == 2:
-                self._view_step(down)
-            else:
-                self._fsel = (self._fsel + down) % max(1, len(self._files))
-                self._fconfirm = False
-                self.status = ""
+            self._fsel = (self._fsel + down) % max(1, len(self._files))
+            self.status = ""
             return
         if not self._files:
             self.status = "No shots"
             return
-        f = self._files[self._fsel]
-        if self._lvl == 1:
-            if confirm:
-                self._lvl, self.status = 2, ""
-                self._show()
-                return
-        elif confirm:
-            self._ui_ms = VIEW_UI_MS
-            if not self._fconfirm:
-                self._fconfirm = True
-                self.status = "OK again to delete"
-                return
-            os.remove(d + "/" + f)
-            self._files.pop(self._fsel)
-            self._fconfirm = False
-            self.status = "Deleted"
-            self._after_removal()
+        if confirm or right:
+            self._open_view()
+
+    # --- viewer ---------------------------------------------------------------
+
+    def _open_view(self):
+        self._face, self.status = 5, ""
+        self._menu, self._mconfirm = False, False
+        self._show()
+
+    def _close_view(self):
+        """F in the viewer: back to the shot list, on the shot last viewed."""
+        self._face, self._lvl = 1, 1
+        self._menu, self._mconfirm = False, False
+        self.status = ""
+
+    def _dest(self):
+        """Where Move sends the shot: the save target if that's another
+        storage, else the first other one. None if there's nowhere else."""
+        name = self._stor[self._ssel][0]
+        others = [st for st in self._stor if st[0] != name]
+        if not others:
+            return None
+        return next((st for st in others if st[0] == self._tname), others[0])
+
+    def _menu_items(self):
+        """The options menu: (action, label). Back first, so OK, OK is harmless."""
+        items = [("back", "Back to viewer")]
+        dest = self._dest()
+        if dest:
+            items.append(("move", "Move to " + dest[0]))
+        items.append(("delete", "Delete"))
+        return items
+
+    def _update_view(self, b, tap):
+        if self._vcheck and self._vdrawn:
+            self._check_view()
+        if not self._files:
+            self._close_view()
             return
-        if right:
-            others = [st for st in self._stor if st[0] != name]
-            if not others:
-                self.status = "No other storage"
-                return
-            dest = next((st for st in others if st[0] == self._tname), others[0])
+        confirm = b.pressed(BUTTON_TYPES["CONFIRM"])
+        if not self._menu:
+            # LEFT/RIGHT flip through the shots; OK opens the options menu.
+            if tap == "L":
+                self._view_step(-1)
+            elif tap == "R":
+                self._view_step(1)
+            elif confirm:
+                self._menu, self._msel, self._mconfirm, self.status = True, 0, False, ""
+            return
+        items = self._menu_items()
+        down = b.pressed(BUTTON_TYPES["DOWN"]) - b.pressed(BUTTON_TYPES["UP"])
+        if down:
+            self._msel = (self._msel + down) % len(items)
+            self._mconfirm, self.status = False, ""
+            return
+        if not confirm:
+            return  # LEFT/RIGHT do nothing while the menu is open
+        self._msel = min(self._msel, len(items) - 1)
+        action = items[self._msel][0]
+        if action == "back":
+            self._menu, self.status = False, ""
+            self._ui_ms = VIEW_UI_MS
+            return
+        if not self._mconfirm:  # Move and Delete need a second OK
+            self._mconfirm = True
+            self.status = "OK again to " + action
+            return
+        d = self._stor[self._ssel][1]
+        f = self._files[self._fsel]
+        if action == "delete":
+            os.remove(d + "/" + f)
+            self.status = "Deleted"
+        else:
+            dest = self._dest()
             self._move_file(d, f, dest[1])
-            self._files.pop(self._fsel)
             self.status = "Moved to " + dest[0]
-            self._after_removal()
+        self._files.pop(self._fsel)
+        self._menu, self._mconfirm = False, False
+        self._after_removal()
 
     def _after_removal(self):
         """A shot was deleted or moved away: keep the selection in range."""
         self._ui_ms = VIEW_UI_MS
         if not self._files:
-            self._lvl = 1
+            if self._face == 5:
+                self._close_view()
+                self.status = "No shots left"
             return
         self._fsel = min(self._fsel, len(self._files) - 1)
-        if self._lvl == 2:
+        if self._face == 5:
             self._show()
 
     def _lr_tap(self, b):
@@ -1273,6 +1351,7 @@ class ScreenGrab(app.App):
             self._web_err, web and (web.qr_valid(), web.signins), self._name, self._delay_s, self._interval_s, self._mask, self._autostart, self._cancel_quits,
             self._card_pref, self._automove, self._web_pin_on, self._web_net, self._web_idle, bool(self._queue),
             len(self._files), self._stor and self._stor[self._ssel][2:] or None,
+            self._menu, self._msel, self._mconfirm,
         )
 
     def update(self, delta):
@@ -1311,6 +1390,8 @@ class ScreenGrab(app.App):
             try:
                 if self._face == 1:
                     self._update_tile(b, tap)
+                elif self._face == 5:
+                    self._update_view(b, tap)
                 elif self._face == 2:
                     self._update_settings(b, tap)
                 elif self._face == 4:
@@ -1363,22 +1444,39 @@ class ScreenGrab(app.App):
         if self._files:
             ctx.image(self._stor[self._ssel][1] + "/" + self._files[self._fsel], -120, -120, 240, 240)
             self._vdrawn = True
+        where = "%s  (%d/%d)" % (_short(self._files[self._fsel]), self._fsel + 1, len(self._files)) if self._files else ""
+        if self._menu:
+            # The options menu, over a darkened shot.
+            ctx.rgba(0, 0, 0, 0.8).rectangle(-120, -120, 240, 240).fill()
+            ctx.font_size = 13
+            ctx.rgb(0.6, 0.65, 0.8).move_to(0, -62).text("Options")
+            ctx.rgb(0.9, 0.92, 1.0).move_to(0, -44).text(where)
+            ctx.font_size = 15
+            items = self._menu_items()
+            for i in range(len(items)):
+                y = -16 + 26 * i
+                sel = i == self._msel
+                if sel:
+                    ctx.rgb(*(ICON_RED if self._mconfirm else (1.0, 0.55, 0.0))).rectangle(-80, y - 11, 160, 22).fill()
+                ctx.rgb(0.0, 0.0, 0.0) if sel else ctx.rgb(0.9, 0.92, 1.0)
+                ctx.move_to(0, y).text(items[i][1])
+            ctx.font_size = 12
+            if self.status:
+                ctx.rgb(1.0, 0.8, 0.3).move_to(0, 62).text(self.status[:22])
+            ctx.rgb(0.6, 0.65, 0.8).move_to(0, 80).text("OK: choose   F: close")
+            return
         if self._ui_ms > 0:
-            ctx.rgba(0, 0, 0, 0.65).rectangle(-120, 46, 240, 74).fill()
+            ctx.rgba(0, 0, 0, 0.65).rectangle(-120, 40, 240, 80).fill()
             ctx.font_size = 13
             if self.status:
-                ctx.rgb(1.0, 0.8, 0.3).move_to(0, 58).text(self.status[:20])
-            elif self._files:
-                ctx.rgb(0.9, 0.92, 1.0).move_to(0, 58).text(
-                    "%s  (%d/%d)" % (_short(self._files[self._fsel]), self._fsel + 1, len(self._files))
-                )
+                ctx.rgb(1.0, 0.8, 0.3).move_to(0, 52).text(self.status[:20])
+            else:
+                ctx.rgb(0.9, 0.92, 1.0).move_to(0, 52).text(where)
             ctx.font_size = 11
-            ctx.rgb(0.6, 0.65, 0.8).move_to(0, 76).text("OK: delete   R: move")
+            ctx.rgb(0.6, 0.65, 0.8).move_to(0, 69).text("L/R: prev/next   OK: options")
+            ctx.move_to(0, 84).text("F: back to list")
 
     def _draw_tile(self, ctx):
-        if self._lvl == 2:
-            self._draw_view(ctx)
-            return
         ctx.font_size = 17
         ctx.rgb(0.8, 0.85, 1.0)
         if self._lvl == 0:
@@ -1420,7 +1518,7 @@ class ScreenGrab(app.App):
                     ctx.rgb(1.0, 0.55, 0.0).rectangle(-76, y - 9, 152, 18).fill()
                 ctx.rgb(0.0, 0.0, 0.0) if sel else ctx.rgb(0.9, 0.92, 1.0)
                 ctx.move_to(0, y).text(_short(self._files[i]))
-            hint = "OK: view   R: move"
+            hint = "OK: view   F: back"
         ctx.font_size = 12
         if self.status:
             ctx.rgb(1.0, 0.8, 0.3).move_to(0, 58).text(self.status[:20])
@@ -1588,8 +1686,11 @@ class ScreenGrab(app.App):
         ctx.save()
         ctx.text_align = ctx.CENTER
         ctx.text_baseline = ctx.MIDDLE
-        if self._face == 1:
-            self._draw_tile(ctx)
+        if self._face in (1, 5):
+            if self._face == 5:
+                self._draw_view(ctx)
+            else:
+                self._draw_tile(ctx)
             ctx.restore()
             self.draw_overlays(ctx)
             return
