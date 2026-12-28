@@ -81,7 +81,7 @@ main{padding:14px}
 <script>
 const $=id=>document.getElementById(id);
 const H={'X-Requested-With':'screengrab','Content-Type':'application/json'};
-let st=null,tab='gallery',offset=0,paused=false,liveBusy=false;
+let st=null,tab='gallery',offset=0,paused=false,liveBusy=false,away=false;
 const say=(t,bad)=>{$('msg').textContent=t||'';$('msg').style.color=bad?'var(--bad)':'var(--acc)'};
 async function api(path,body){
   const r=await fetch(path,body===undefined?{}:{method:'POST',headers:H,body:JSON.stringify(body)});
@@ -96,8 +96,8 @@ function pretty(n){
   const u=/^shot_(\d+)_/.exec(n);return u?`#${+u[1]} · no clock`:n;
 }
 async function status(){
-  try{st=await api('/api/status')}catch(e){$('sum').textContent='offline';return}
-  const s=st.storages.map(x=>`${x.name}: ${x.count} shots, ${fmtB(x.free)} free`).join(' · ');
+  try{st=await api('/api/status')}catch(e){away=true;$('sum').textContent='No answer from the badge, trying again…';return}
+  away=false;const s=st.storages.map(x=>`${x.name}: ${x.count} shots, ${fmtB(x.free)} free`).join(' · ');
   $('sum').textContent=`saving to ${st.target} · ${s}`+(st.timelapse.on?` · ⏺ timelapse ${st.timelapse.count}`:'')+(st.clock?'':' · clock not set');
   const sel=$('store'),cur=sel.value;
   sel.innerHTML=st.storages.map(x=>`<option>${x.name}</option>`).join('');sel.value=cur||st.target;
@@ -112,9 +112,12 @@ async function status(){
   $('tlinfo').textContent=st.timelapse.on?`${st.timelapse.count} shots so far`:'';
 }
 // Thumbnails: two at a time, so the badge always has a free connection for the page itself.
+// One that fails is tried twice more.
 const q=[];let running=0;
-function pump(){while(running<2&&q.length){const[img,src]=q.shift();running++;
-  img.onload=img.onerror=()=>{running--;pump()};img.src=src}}
+function pump(){while(running<2&&q.length){const[img,src,n=0]=q.shift();running++;
+  img.onload=()=>{running--;pump()};
+  img.onerror=()=>{running--;if(n<2)setTimeout(()=>{q.push([img,src,n+1]);pump()},1500);pump()};
+  img.src=src+(n?'?again='+n:'')}}
 function card(storage,s){
   const d=document.createElement('div');d.className='card';
   const a=`/shot/${storage}/${s.n}`,img=document.createElement('img');q.push([img,a]);
@@ -159,5 +162,6 @@ $('tl').onclick=async()=>{try{await api('/api/timelapse',{on:!st.timelapse.on,in
 $('saveto').onchange=async()=>{try{await api('/api/options',{save_to:$('saveto').value||null});status()}catch(e){say(e.message,1)}};
 $('savename').onclick=async()=>{try{await api('/api/options',{name:$('bname').value.trim().toLowerCase()});say('Name saved');status()}catch(e){say(e.message,1)}};
 $('mask').onchange=async()=>{try{await api('/api/options',{mask:$('mask').checked});status()}catch(e){say(e.message,1)}};
-const t0=location.hash.slice(1);if(t0==='live'||t0==='control')status().then(()=>show(t0));else status().then(()=>load(true));setInterval(()=>{if(!document.hidden)status()},8000);
+const t0=location.hash.slice(1);if(t0==='live'||t0==='control')status().then(()=>show(t0));else status().then(()=>load(true));setInterval(async()=>{if(document.hidden)return;const was=away;await status();
+  if(was&&st&&!away&&tab==='gallery')load(true)},8000);
 </script>

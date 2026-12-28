@@ -48,6 +48,7 @@ CHUNK = 8192
 LOCKOUT_FAILS = 5
 LOCKOUT_MS = 60000
 ACCEPT_POLL_MS = 10
+HOST_CHECK_MS = 2000  # how often to look whether the badge has a new address
 QR_TTL_MS = 600000  # a sign-in code stops working after this long, used or not
 YIELD_MS = 60  # while encoding, hand the loop back after this much work
 LOG = True  # one console line per connection and request (never the query, which holds codes), to debug on a phone
@@ -211,6 +212,14 @@ class WebServer:
     # --- lifecycle ----------------------------------------------------------
 
     def start(self):
+        self._listen()
+        self.running = True
+        self.last_active = time.ticks_ms()
+        self._task = asyncio.create_task(self._serve())
+        if self.captive:
+            self._start_dns()
+
+    def _listen(self):
         for port in (self.port, FALLBACK_PORT):
             ls = socket.socket()
             try:
@@ -226,11 +235,17 @@ class WebServer:
             break
         else:
             raise OSError(self.error)
-        self.running = True
-        self.last_active = time.ticks_ms()
-        self._task = asyncio.create_task(self._serve())
-        if self.captive:
-            self._start_dns()
+
+    def _follow(self):
+        """Wi-Fi can come back with another address, and the old socket never hears anything on that one."""
+        host = self.app.web_host()
+        if host and host != "0.0.0.0" and host != self.host:
+            print("Web: the address is now", host)
+            old, self._ls, self.host = self._ls, None, host
+            if old:
+                old.close()
+        if self._ls is None:  # a new address, or opening it failed the last time
+            self._listen()
 
     def _start_dns(self):
         """DNS runs in its own thread with a blocking read: the network stack queues only a
@@ -291,7 +306,24 @@ class WebServer:
         return max(0, self.idle_s - time.ticks_diff(time.ticks_ms(), self.last_active) // 1000)
 
     async def _serve(self):
+        """Take connections until it is switched off. Nothing that goes wrong with one may end this: the
+        badge would go on saying that the page is on, with nobody answering."""
         while self.running:
+            try:
+                if await self._accept():
+                    return
+            except Exception as e:  # MemoryError, or no socket
+                print("Web: error", repr(e))
+                gc.collect()
+                await asyncio.sleep_ms(500)
+
+    async def _accept(self):
+        """Wait for connections and hand them out. True: it switched itself off."""
+        looked = time.ticks_ms()
+        while self.running:
+            if time.ticks_diff(time.ticks_ms(), looked) > HOST_CHECK_MS:
+                looked = time.ticks_ms()
+                self._follow()
             if self.conns >= MAX_CONNS:  # leave the rest queued in the listen backlog
                 await asyncio.sleep_ms(ACCEPT_POLL_MS)
                 continue
@@ -301,7 +333,7 @@ class WebServer:
                 await asyncio.sleep_ms(ACCEPT_POLL_MS)
                 if self.idle_s and self.idle_left() == 0 and not self.conns:
                     self.app.web_idle_off()
-                    return
+                    return True
                 continue
             if LOG:
                 print("Web: connection opened (%d open)" % (self.conns + 1))

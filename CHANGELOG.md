@@ -2,7 +2,7 @@
 
 ## Not released yet
 
-- **New pages, in the style of our other apps.** One menu (Shots, Time-lapse, Web page, Settings) instead of tiles
+- **New pages, in the style of our other apps.** One menu (Screengrabs, Time-lapse, Web page, Settings) instead of tiles
   to the left and right. Larger text, and three colour sets: normal, high contrast, colour blind.
 - Cards are called by their names, and dates are written "28 Dec 20:15".
 - E and B change a value. They act when let go, because together they take a shot.

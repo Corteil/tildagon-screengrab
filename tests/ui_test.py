@@ -182,7 +182,7 @@ def test_first_page():
         r.keys("F")
         check(a._page == "main", "F comes back from " + pages[-1])
         a._sel = 0
-    check(pages == ["cards", "lapse", "web", "settings"], "the menu opens Shots, Time-lapse, Web page, Settings")
+    check(pages == ["cards", "lapse", "web", "settings"], "the menu opens Screengrabs, Time-lapse, Web page, Settings")
     r.keys("F")
     check(a.minimised == 1, "F on the first page hides the app")
     r.done()
@@ -225,7 +225,7 @@ def test_shots():
     a = r.a
     before = (r.files("flash"), r.files("sdcard_1"))
     r.keys("C")
-    check(a._page == "cards" and a._stor[a._ssel][0] == "sdcard_1", "Shots: opens on the one in use")
+    check(a._page == "cards" and a._stor[a._ssel][0] == "sdcard_1", "Screengrabs: opens on the one in use")
     r.keys("A B")
     check(SETTINGS["screengrab_card"] == "flash" and a._tname == "flash", "B: select")
     r.keys("D B A C")

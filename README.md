@@ -51,7 +51,7 @@ is set from the internet, which the app tries every 5 minutes. Until then the na
 reference instead of a date. They go in a `screenshots` folder on an SD card, with no limit. With no card in they
 go to `/screenshots` on the badge, which keeps the newest 6.
 
-### Shots
+### Screengrabs
 
 **Select card** lists the badge and each card. C opens one, and B selects it for new shots ("In use"). The space left
 is shown when there isn't much: under 5 MB on a card, or 200 KB on the badge.
@@ -169,7 +169,7 @@ redirects and the quiet answers in both modes against a server in the same mode.
   The server yields rather than blocking, so the badge's own screen and buttons
   stay responsive either way. Screengrab's own screen skips redrawing when
   nothing has changed, which is what keeps the loop fast while you sit on the
-  web page's settings. Opening Shots can still pause the screen for ~0.7 s while it
+  web page's settings. Opening Screengrabs can still pause the screen for ~0.7 s while it
   reads the flash's free space (the badge's flash is slow at that).
 - **Security.** Every request needs the PIN (a cookie after logging in, or an
   `X-PIN` header), five wrong PINs lock it for a minute, and a page you visit

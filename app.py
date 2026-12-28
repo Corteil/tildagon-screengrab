@@ -13,7 +13,7 @@ don't matter), and the menu can pin one when several are mounted. Otherwise
 they go to /screenshots on the badge (oldest are deleted to keep
 MAX_INTERNAL).
 
-The pages: Shots (cards, their shots, one shot and its menu), Time-lapse, Web
+The pages: Screengrabs (cards, their shots, one shot and its menu), Time-lapse, Web
 page (its settings, then the address and QR codes) and Settings. LEFT and RIGHT
 act when they are let go, because together they take a shot. Inside, and for
 the web page, the badge's own storage is "flash" and a card is its mount name;
@@ -85,7 +85,7 @@ WEB_IDLES = (0, 1, 5, 10, 30, 60)
 SHOT_CHARS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-."
 FREE_REFRESH_MS = {"flash": 120000}  # statvfs on the badge flash takes ~700 ms; cards are instant
 
-MENU = ("Shots", "Time-lapse", "Web page", "Settings")
+MENU = ("Screengrabs", "Time-lapse", "Web page", "Settings")
 SETTINGS = ("Save to", "Delay", "Round mask", "Move to card", "Start at boot", "F key", "Colours")
 LAPSE = ("One every", "Round mask")
 WEBROWS = ("Ask for a PIN", "Network", "Turn off after", "Name", "Password")
@@ -279,6 +279,7 @@ class ScreenGrab(app.App):
         self._am_next = 0  # ticks_ms before which auto move stays idle
         self._am_moved = 0
         self._failed = False  # the last save failed (drives the icon)
+        self._pm = None  # the Wi-Fi power setting to go back to when the page goes off
         self._web = None  # the WebServer while it's on (never started at boot)
         self._web_pin_on = settings.get(WEB_PIN_KEY, True)
         self._web_net = settings.get(WEB_NET_KEY, "wifi")
@@ -510,9 +511,9 @@ class ScreenGrab(app.App):
             self._web_pin = "%06d" % (int.from_bytes(os.urandom(4), "big") % 1000000) if self._web_pin_on else None
             gc.collect()
             self.apply_name()
-            host = wifi.accesspoint_get_ip() if self._web_ap else wifi.get_ip()
-            self._web = WebServer(self, self._web_pin, self._web_idle * 60, host=host, captive=self._web_ap is not None, portal=self._web_portal)
+            self._web = WebServer(self, self._web_pin, self._web_idle * 60, host=self.web_host(), captive=self._web_ap is not None, portal=self._web_portal)
             self._web.start()
+            self._radio_awake(True)
         except Exception as e:
             print("Screengrab: web:", e)
             self.web_stop()
@@ -541,10 +542,33 @@ class ScreenGrab(app.App):
         """Is <name>.local answering already, or only after a restart?"""
         return _BOOT_NAME == self._name
 
+    def web_host(self):
+        """The badge's address, or None while the Wi-Fi is away."""
+        import wifi
+
+        return wifi.accesspoint_get_ip() if self._web_ap else wifi.get_ip()
+
+    def _radio_awake(self, on):
+        """The firmware lets the Wi-Fi radio sleep between messages, which makes the page slow and drops
+        some. It stays awake while the page is on; afterwards it goes back to what it was."""
+        try:
+            import network
+
+            sta = network.WLAN(network.STA_IF)
+            if on and self._web_ap is None:
+                self._pm = sta.config("pm")
+                sta.config(pm=sta.PM_NONE)
+            elif not on and self._pm is not None:
+                sta.config(pm=self._pm)
+                self._pm = None
+        except Exception as e:  # a firmware without the setting
+            print("Screengrab: Wi-Fi power:", e)
+
     def web_stop(self):
         if self._web:
             self._web.stop()
             self._web = None
+            self._radio_awake(False)
         if self._web_ap:
             try:
                 import wifi
@@ -562,10 +586,7 @@ class ScreenGrab(app.App):
     def web_url(self):
         if not self._web:
             return ""
-        import wifi
-
-        ip = wifi.accesspoint_get_ip() if self._web_ap else wifi.get_ip()
-        return "http://%s%s" % (ip, "" if self._web.port == 80 else ":%d" % self._web.port)
+        return "http://%s%s" % (self.web_host() or self._web.host, "" if self._web.port == 80 else ":%d" % self._web.port)
 
     def _free_cached(self, name):
         now = time.ticks_ms()
