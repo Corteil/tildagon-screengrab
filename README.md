@@ -1,6 +1,6 @@
 # Screengrab
 
-Tildagon badge app that saves a screenshot when you hold **LEFT + RIGHT** in
+Tildagon badge app that saves a screenshot when you press **E + B** (left and right) together in
 any app.
 
 > **Firmware requirement:** Screengrab needs `display.get_framebuffer()`.
@@ -30,163 +30,93 @@ any app.
 >   -e HOME=/tmp ghcr.io/emfcamp/esp_idf:v5.5.1
 > ```
 
-1. Launch **Screengrab** from the Apps menu, then press CANCEL to send it to
-   the background.
-2. In any app, hold LEFT and RIGHT together. A "Saved to SD: shot_000N_….png"
-   notification confirms it.
+## Using Screengrab
 
-Screenshots are 240x240 PNGs named `shot_<number>_<YYYYMMDD-HHMMSS>.png`
-(UTC). The badge clock reads 2000 until it is set, so the app tries NTP over
-Wi-Fi every 5 minutes; until then a random UUID (the part of a
-`urn:uuid:` reference after the prefix) stands in, e.g.
-`shot_0003_3f2b8c1e-5a47-4d0e-9b61-7c2d4e8a1f90.png`. They go to a mounted storage card if there is one, otherwise to `/screenshots`
-in badge flash, where the newest 6 are kept. A card is any top-level mount of
-at least 256 KiB, read from the mount table, so it doesn't matter which port
-the hexpansion is in or what its app calls the mount (`/sdcard`, `/sdcard_1`,
-...). The tiny hexpansion EEPROM mounts are skipped. Shots are saved in a
-`screenshots` folder on the card, with no limit.
+1. Open **Screengrab**, then press F to hide it. It goes on running.
+2. In any app, press **E and B together** (left and right on the joystick or a keyboard).
+   "Saved 0024 to BLUE (6_1)" says it worked.
 
-Open the app for its main screen (UP/DOWN to choose, CONFIRM to run). The
-other screens are tiles in a row, with a chevron on the edge showing the way:
+| Button | Does |
+|---|---|
+| A / D | move through a list |
+| E / B | change a value, or the shot shown. They act when you let go, because together they take a shot |
+| C | choose |
+| F | back; from the first page, hide the app (or close it: see **F key**) |
 
-    Settings  <-  Web  <-  Capture  <-  Main  ->  Storage
+The first page says where shots are being saved, in words and in the icon: a dot for a card, a ring for
+the badge, crossed out if the last shot wasn't saved.
 
-- **LEFT** moves one tile left (main -> Capture -> Web -> Settings), and
-  **RIGHT** moves back. **RIGHT** on the main screen opens the Storage tile, where LEFT
-  comes back. F also steps back, one tile at a time.
-- LEFT and RIGHT together are the screenshot combo, so on every tile a button
-  only acts when it is released, and not if the other one was held too.
+Shots are 240x240 PNGs named `shot_<number>_<YYYYMMDD-HHMMSS>.png`, in UTC. The badge's clock is wrong until it
+is set from the internet, which the app tries every 5 minutes. Until then the name ends in a random
+reference instead of a date. They go in a `screenshots` folder on an SD card, with no limit. With no card in they
+go to `/screenshots` on the badge, which keeps the newest 6.
 
-The main screen shows a viewfinder icon, **green** with a filled dot when new shots go to a card, **amber**
-with a ring when they go to flash, and **red** with a slash after a failed
-save, or a solid red dot while a time-lapse is running. Under it are the
-target, the shot counts and two items:
+### Shots
 
-- **Move flash to SD** copies the flash shots onto the SD card (renumbered
-  into its sequence) and deletes them from flash.
-- **Delete flash shots** deletes them all after a second CONFIRM.
+**Select card** lists the badge and each card. C opens one, and B saves new shots there ("In use"). The space left
+is shown when there isn't much: under 5 MB on a card, or 200 KB on the badge.
 
-**Capture tile** (UP/DOWN to choose, CONFIRM to change):
+The newest shot is first. C shows it on the whole screen, where E and B go to the ones beside it, and C opens its
+menu: **Back**, **Move to** (another card, or the badge) and **Delete**, which asks first.
 
-- **Delay** waits this long after LEFT+RIGHT before grabbing, so you can
-  switch to another screen or set something up first. OK, then UP/DOWN to
-  change it (off, 1, 2, 3, 5, 10, 15, 20, 30, 60 s), then OK again. A "Grab in
-  N s" banner shows for delays of 5 s or more (it lasts about 3 s, so it is
-  gone before the grab); shorter delays are silent.
-- **Interval** is the time between time-lapse shots (1 s up to 1 h), set the
-  same way.
-- **Round mask** (off by default) blacks out the corners outside the round
-  display when a shot is saved, so it is a circle on black rather than a
-  square. It only affects shots saved afterwards. It's exact (a pixel is kept
-  if its centre is inside the 240 px circle) and adds about 1 KB to a file.
-- **Start timelapse** / **Stop timelapse** takes a shot every Interval, first
-  one a full interval after you start so you can switch away. It runs in the
-  background, with no "Saved" banners (so a banner never lands in a frame), and
-  stops when you tell it to, if the card goes away, or if a save fails, with a
-  "Timelapse stopped: N shots" banner. It refuses to start when new shots go to
-  flash, since flash only keeps the newest 6. It is never started at boot. If
-  F is set to quit the app, the time-lapse stops when you quit.
+On the badge's own list, **Move all to a card** and **Delete all** are above the shots. Delete all asks first, and F
+stops a move part way.
 
-**Web tile** (UP/DOWN to choose, CONFIRM to change): see [Web server](#web-server).
+If a shot stays black, the badge hasn't enough free memory to show it: it takes about 500 KB. The app says so.
 
-**Settings tile:**
+### Time-lapse
 
-- **Start at boot** switches the `/boot.py` autostart on or off (off by
-  default, takes effect next boot).
-- **F key** chooses what F (CANCEL) does: keep Screengrab running in the
-  background (default), or quit it, which stops the LEFT+RIGHT listener until
-  you launch it again.
-- **Save to** picks where new shots go: `auto` (the first card by name, else
-  flash), `flash`, or a specific card. If the pinned card isn't there, it falls
-  back to the first one that is.
-- **Auto move** (off by default) moves flash shots onto a card, oldest first,
-  as soon as one is mounted, even while the app is in the background, and
-  notifies "Moved N to SD" when done. It does nothing while you're in the
-  Storage tile or if **Save to** is `flash`, and backs off for a minute if the
-  card is full.
+Takes a shot every 1 s to 1 h, in whatever app you are using. C starts and stops it. The first shot comes
+after one full wait, so you can go to another app first. It needs an SD card, and stops if the card
+goes or a shot can't be saved. It never starts by itself, and closing the app stops it.
 
-**Storage tile:**
+### Settings
 
-- The list shows flash and every card with its shot count and free space. The
-  dot marks where new shots go. OK makes the highlighted storage the target,
-  and RIGHT opens its shots.
-- In the shot list (newest first), UP/DOWN choose a shot and OK (or RIGHT)
-  opens it in the **viewer**. Nothing in the list changes a file. F goes back.
-- The viewer shows the shot full screen. LEFT and RIGHT show the previous and
-  next shot, OK opens the **options menu**, and F goes back to the list. The
-  name, position and key hints show for a few seconds after each key press.
-- The options menu has **Back to viewer** (highlighted when it opens),
-  **Move to** another storage (the save target if that's a different one,
-  otherwise the first other; moved shots are renumbered into the
-  destination's sequence) and **Delete**. UP/DOWN choose and OK picks; Move
-  and Delete ask for a second OK, and moving the highlight or F cancels that.
-  While the menu is open LEFT and RIGHT don't change the shot. F closes it.
-
-Shots are drawn straight from their PNG with `ctx.image()`, so there is no
-conversion step. Decoding needs roughly 500 KB of free heap; if the screen
-comes out blank the viewer says "Blank or low memory".
+| Setting | |
+|---|---|
+| Save to | Auto (the first card, or the badge if there is none), Badge, or one of the cards. If that card isn't in, the first one that is |
+| Delay | time between pressing E + B and the shot: off, or 1 s to 1 min. From 5 s, "Shot in 5 s" shows first |
+| Round mask | makes the corners outside the round screen black in new shots |
+| Move to card | moves shots from the badge to a card as soon as one is in |
+| Start at boot | see [Start at boot](#bootpy): it needs a few lines in `/boot.py` |
+| F key | Hide: F leaves the app running. Close: F stops it, and E + B does nothing until you open it again |
+| Colours | normal, high contrast or colour blind, for every app that has the setting |
 
 ## Web server
 
-Switch it on from the **Web tile** to use the badge from a browser: browse,
-download, move and delete shots, mirror the screen live, and start captures
-(with the delay, or a time-lapse) remotely. It is off by default, never starts
-at boot, and costs no memory while off.
+Open **Web page** and press C to use the badge from a browser: browse,
+download, move and delete shots, see the screen live, and take shots
+(after a delay, or a time-lapse) from there. It is off to begin with, never starts
+by itself, and uses no memory while off.
 
-Switching the server on shows a big **connection card**: what to join, the
-password, the address and the PIN, in large type so it can be read across a
-table. OK steps through **QR codes** so a phone can do the typing:
+The badge then shows the address and the PIN, and with a hotspot the network to join and its password, large
+enough to read across a table. C goes on to **QR codes**, so a phone can do the typing:
 
-1. **Join the Wi-Fi** (hotspot mode only): a `WIFI:` code that the phone's
-   camera offers to join, with no password to type.
-2. **Sign in**: a link to `/q?t=CODE` that opens the page already signed in,
-   with no PIN to type. The code works **once** and lapses after 10 minutes, so
-   the PIN never lands in the phone's history and a copy of the link is no use;
-   the screen changes to "Signed in" when a phone uses it, and OK makes another.
-   With the PIN off it is just the address. In Wi-Fi mode the phone has to be on
+1. **Join the Wi-Fi** (hotspot only): the phone's camera offers to join, with no password to type.
+2. **Sign in**: opens the page already signed in, with no PIN to type. The code works **once**, and for 10
+   minutes, so a copy of the link is no use to anybody. The screen says "Signed in" when a phone has used it,
+   and C makes another. With no PIN it is only the address. On your Wi-Fi the phone has to be on
    the same network already, so there is only this one.
 
-Then DOWN opens the options, UP steps back a page, and UP from the top option
-comes back to the card.
+F goes back a page at a time, to the settings, where C stops the web page. While it is on, the first page says
+"Web page: on". A change to the PIN, the network or the password restarts it.
 
-The options are:
+| Setting | |
+|---|---|
+| Ask for a PIN | Yes (to begin with): six digits, shown only on the badge and new each time. No: anybody on the network can see your screen, and the badge says "No PIN: open to all" |
+| Network | Wi-Fi: the network the badge is on. Hotspot: the badge makes its own, `Tildagon-xxxx`, at `http://192.168.4.1`, for places with no shared Wi-Fi, and phones are shown a sign-in page. Quiet hotspot: the same, but it tells phones it is online |
+| Turn off after | this long with nobody using it: never, or 1 to 60 min |
+| Name | the badge's name on your network: C to type it |
+| Password | the hotspot's: 8 letters and digits, without those that look alike (0 O 1 I L), or 4 short words such as `acid-acre-army-bath`, easier to read out. Changing it makes a new one, and phones must join again |
 
-- **Server: ON/OFF** starts or stops it. While it runs, the title on the main
-  screen turns cyan.
-- **PIN: ON/OFF** (on by default) asks for a six-digit PIN, shown only on the
-  badge and new each time the server starts. With it off, anyone on the network
-  can see your screen and the card warns "No PIN - open!".
-- **Network** cycles three ways. *Wi-Fi* joins whatever network the badge is
-  already on and answers only on that address. *Hotspot* makes the badge its own
-  network (`Tildagon-xxxx`, WPA2) at `http://192.168.4.1` for phones at events
-  with no shared Wi-Fi, and answers only there; the phone is shown a sign-in
-  page (see **Hotspot and phones**). *Hotspot (quiet)* is the same network but
-  tells phones it is online instead.
-- **AP pass: 8 chars/4 words** chooses the hotspot password: eight random
-  letters and digits with the look-alikes (0 O 1 I L) left out, or four random
-  short words such as `acid-acre-army-bath`, which are easier to read out and
-  type. Changing it makes a new password, which is kept so a phone can remember
-  the network. Four words are about 41 bits and eight characters about 40, so
-  either is fine for a hotspot that is on for a few minutes, but neither is a
-  substitute for the PIN.
-- **Idle off** switches the server off after this long with no requests (never,
-  1, 5, 10, 30 or 60 min; 10 by default).
-- **Name** is the badge's network name (`tildagon` by default), so on your Wi-Fi
-  it answers at `http://tildagon.local` as well as by IP. OK opens the firmware's
-  own text entry: the badge's six buttons pick letters (a group, then the
-  letter), and a **USB keyboard** types straight into it (Backspace, Space, Shift;
-  Enter saves, Escape cancels). Names are 1 to 24 lowercase letters, digits and
-  hyphens, not starting or ending with a hyphen; capitals are lowercased. The
-  page's Control tab can change it too. The firmware's mDNS responder takes the
-  name once, when Wi-Fi first connects, so a new name works as `<name>.local`
-  after the next restart (the card says "after restart" until then); the
-  boot snippet below applies the saved name before that happens.
+With the name `tildagon`, the badge answers at `http://tildagon.local` too. A name is 1 to 24 letters a to z, digits and
+hyphens, with no hyphen first or last. The badge's buttons pick letters, or type on a **USB keyboard**: Enter
+saves and Esc cancels. The page's Control tab can change it too. A new name works after the badge
+restarts, because the firmware takes it only when Wi-Fi first connects.
 
-The page has three tabs: **Gallery** (thumbnails of the shots on every storage,
-with open, download, move and delete), **Live** (the badge's screen as PNG
-frames, optionally round-masked, with "Save this screen") and **Control**
-(capture now or after a delay, start and stop the time-lapse, pick where shots
-go, round mask). `/#live` and `/#control` open those tabs directly.
+The page has three tabs: **Gallery** (the shots on the badge and every card), **Live** (the badge's screen, with
+"Save this screen") and **Control** (take a shot, now or later, the time-lapse, where shots go, the round mask).
+`/#live` and `/#control` open those tabs directly.
 
 ### Hotspot and phones
 
@@ -219,7 +149,7 @@ So the hotspot behaves like a hotel Wi-Fi (a captive portal):
 What does not change: a link opened in the phone's ordinary browser (including
 the **sign-in QR code**, which opens in Chrome) still uses mobile data on
 Android, so for that, or for the sign-in screen's limits, turn mobile data off.
-*Hotspot (quiet)* answers the checks "online" instead, which satisfies Apple and
+*Quiet hotspot* answers the checks "online" instead, which satisfies Apple and
 laptops but not Android. `tests/captive_test.py` checks the responder, the
 redirects and the quiet answers in both modes against a server in the same mode.
 
@@ -239,7 +169,7 @@ redirects and the quiet answers in both modes against a server in the same mode.
   The server yields rather than blocking, so the badge's own screen and buttons
   stay responsive either way. Screengrab's own screen skips redrawing when
   nothing has changed, which is what keeps the loop fast while you sit on the
-  Web tile. Opening the Storage tile still pauses the screen for ~0.7 s while it
+  web page's settings. Opening Shots can still pause the screen for ~0.7 s while it
   reads the flash's free space (the badge's flash is slow at that).
 - **Security.** Every request needs the PIN (a cookie after logging in, or an
   `X-PIN` header), five wrong PINs lock it for a minute, and a page you visit
@@ -275,8 +205,9 @@ grabbed and decoded with `zxing-cpp`, but not yet scanned by a phone camera.
 `tests/captive_test.py` (32 checks, in portal and in quiet mode: the hotspot's DNS
 answers, connectivity checks and redirects, run against a server started in the
 same mode),
-`tests/ui_test.py` (no badge needed: the Storage tile, viewer and options menu keys,
-and that a failed save never deletes shots) runs on any computer with `python3 tests/ui_test.py`.
+`tests/ui_test.py` (no badge needed: every page's buttons, moving, deleting,
+and that a failed save never deletes shots) runs on any computer with `python3 tests/ui_test.py`,
+`tests/render.py` draws every page and checks that the text fits (needs Pillow).
 `tests/web_test.py` (about 90 checks: auth, lockout, the one-time sign-in code, path
 traversal, malformed requests, every action, live frames, concurrency, a silent
 client, leaks) and
@@ -320,7 +251,7 @@ Two optional blocks for `/boot.py` on the badge. The `display_manager` app
 rewrites `/boot.py` when it changes the mirror setting, which removes them.
 
 **Network name.** Gives the badge its name (`tildagon.local`, or whatever you set on
-the Web tile) before Wi-Fi connects, which is the one moment the firmware's mDNS
+the web page's settings) before Wi-Fi connects, which is the one moment the firmware's mDNS
 responder reads it. Without this block the name still works as the DHCP
 hostname, but `<name>.local` only follows the firmware's default (`mpy-esp32s3`).
 

@@ -3,8 +3,12 @@
     "folder": "tildagon_screengrab",
     "compile": [
         "app.py",
+        "inputs.py",
+        "label.py",
+        "look.py",
         "pngenc.py",
         "qr.py",
+        "sdcards.py",
         "webserver.py"
     ],
     "copy": [
