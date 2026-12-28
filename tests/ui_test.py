@@ -355,6 +355,35 @@ def test_save():
     check(sg._errno(OSError(28)) == 28 and sg._errno(OSError("destination full")) is None, "_errno reads MicroPython errors")
 
 
+def test_cards():
+    """Which mounts count as cards: any big one at the top level, but not Gallery's disk in memory."""
+    sizes = {"/": 8 << 20, "/gallery_ram": 512 << 10, "/sdcard_5": 1 << 30, "/sdcard_6_1": 1 << 30,
+             "/hexpansion_2": 8 << 10, "/a/b": 1 << 30}
+    mount, statvfs = sg.vfs.mount, os.statvfs
+    sg.vfs.mount = lambda: [(object(), p) for p in sizes]
+    os.statvfs = lambda p: (512, 512, sizes[p] // 512, 0, 0)
+    try:
+        check(sg.ScreenGrab()._cards() == ["sdcard_5", "sdcard_6_1"], "cards: not Gallery's memory disk, nor an EEPROM")
+        del sizes["/sdcard_5"], sizes["/sdcard_6_1"]
+        check(sg.ScreenGrab()._cards() == [], "no card in, Gallery open: no card, so shots go to flash")
+    finally:
+        sg.vfs.mount, os.statvfs = mount, statvfs
+
+
+def test_update_from_source():
+    """An app store update leaves 1.0.1's .py files: they go, and nothing else does."""
+    src = (REPO / "__init__.py").read_text().split("\n_drop_old_source(__file__")[0]
+    ns = {}
+    exec(src, ns)
+    d = pathlib.Path(tempfile.mkdtemp())
+    for n in ("__init__.py", "app.py", "app.mpy", "qr.py", "qr.mpy", "web.html", "mine.py"):
+        (d / n).write_text(n)
+    ns["_drop_old_source"](str(d))
+    check(sorted(p.name for p in d.iterdir()) == ["__init__.py", "app.mpy", "mine.py", "qr.mpy", "web.html"],
+          "update from 1.0.1: old source removed, the rest kept")
+    shutil.rmtree(d)
+
+
 ONLY = sys.argv[1:]  # e.g. test_save
 for t in [v for k, v in sorted(globals().items()) if k.startswith("test_") and (not ONLY or k in ONLY)]:
     print("--", t.__name__)

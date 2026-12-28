@@ -11,7 +11,11 @@ any app.
 > app shows a WARNING screen and a notification instead of its menu, and does
 > nothing else.
 >
-> To get it, build and flash the firmware with the PR added. The branch
+> The easy way to get it is the ready-built
+> [test firmware](https://github.com/Corteil/tildagon-firmware-builds/releases/tag/v2.2.1-rc1-usbhost),
+> which isn't an official EMF release and has its installing steps with it.
+>
+> Or build and flash the firmware with the PR added. The branch
 > `pr-454-hazan-mirror` of
 > [Corteil/badge-2024-software](https://github.com/Corteil/badge-2024-software)
 > has it, and the build and flash steps (Docker, `ghcr.io/emfcamp/esp_idf`)

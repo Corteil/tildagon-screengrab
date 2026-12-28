@@ -1,0 +1,19 @@
+{
+    "name": "Screengrab",
+    "folder": "tildagon_screengrab",
+    "compile": [
+        "app.py",
+        "pngenc.py",
+        "qr.py",
+        "webserver.py"
+    ],
+    "copy": [
+        "__init__.py",
+        "metadata.json",
+        "tildagon.toml",
+        "LICENSE",
+        "WORDS-LICENCE.txt",
+        "web.html",
+        "words.txt"
+    ]
+}

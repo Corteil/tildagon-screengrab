@@ -48,6 +48,7 @@ from .pngenc import write_png
 W = H = 240
 COMBO = ("LEFT", "RIGHT")
 MIN_CARD_BYTES = 256 << 10  # smaller mounts (hexpansion EEPROMs, ~8 KB) aren't storage
+NOT_CARDS = ("/gallery_ram",)  # Gallery's disk in memory: big enough, but gone when Gallery closes
 INTERNAL_DIR = "/screenshots"
 MAX_INTERNAL = 6
 SLACK = 16384  # free space to leave on the filesystem
@@ -350,7 +351,7 @@ class ScreenGrab(app.App):
         statvfs on the badge's own flash takes ~700 ms each."""
         names = []
         for fs, path in vfs.mount():
-            if path == "/" or path.count("/") != 1:
+            if path == "/" or path.count("/") != 1 or path in NOT_CARDS:
                 continue
             key = (path, id(fs))
             if key not in self._sizes:

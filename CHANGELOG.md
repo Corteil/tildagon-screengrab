@@ -12,6 +12,10 @@
   opens the viewer. There LEFT/RIGHT flip through the shots, OK opens a menu
   (Back to viewer, Move to ..., Delete; Move and Delete need a second OK) and
   F goes back.
+- **Gallery's disk in memory is not a card.** With Gallery open, shots could be
+  saved to it and lost when Gallery closed.
+- Releases are compiled. `__init__.py` removes 1.0.1's source files, which an app
+  store update leaves behind and which would otherwise run instead.
 - `tests/ui_test.py`: storage tile, viewer and save tests that run on a
   computer.
 
