@@ -251,14 +251,14 @@ def test_delete_asks():
     a = r.a
     r.keys("C A C C C D D")
     check(a._menu_items()[a._msel][0] == "delete", "menu: D, D: Delete")
-    r.keys("C"); check(a._page == "ask" and not a._sure, "Delete asks, on Keep it")
-    r.keys("C"); check(len(r.files("flash")) == 3 and a._page == "view", "Keep it keeps it")
+    r.keys("C"); check(a._page == "ask" and not a._sure, "Delete asks, on Keep")
+    r.keys("C"); check(len(r.files("flash")) == 3 and a._page == "view", "Keep keeps it")
     r.keys("C D D C D F"); check(len(r.files("flash")) == 3 and a._page == "view", "F keeps it")
     r.keys("C D D C D")
     r.press("CONFIRM")
-    check(a.status == "Deleted", "Delete it: says so")
+    check(a.status == "Deleted", "Delete: says so")
     check(r.files("flash") == ["shot_0001_20261201-000001.png", "shot_0002_20261201-000002.png"] and a._page == "view",
-          "Delete it: that one only, and the next is shown")
+          "Delete: that one only, and the next is shown")
     r.idle(40)
     check(a.status == "", "the message goes after 2.5 s")
     r.keys("C D D C D C C D D C D C")
@@ -295,7 +295,7 @@ def test_all_on_badge():
     a = r.a
     r.keys("C A C A C")
     check(a._page == "ask", "Delete all asks")
-    r.keys("C"); check(len(r.files("flash")) == 3, "Keep them keeps them")
+    r.keys("C"); check(len(r.files("flash")) == 3, "Keep keeps them")
     r.keys("A A")
     r.press("CONFIRM"); r.idle(3)
     check(r.files("flash") == [] and len(r.files("sdcard_1")) == 5, "Move all: all moved")

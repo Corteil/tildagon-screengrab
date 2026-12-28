@@ -6,7 +6,7 @@
   to the left and right. Larger text, and three colour sets: normal, high contrast, colour blind.
 - Cards are called by their names, and dates are written "28 Dec 20:15".
 - E and B change a value. They act when let go, because together they take a shot.
-- Deleting asks first, with "Keep it" picked. Moving one shot no longer asks. Move all shows how far it is, and F stops it.
+- Deleting asks first, with "Keep" picked. Moving one shot no longer asks. Move all shows how far it is, and F stops it.
 - "Move all" and "Delete all" are in the badge's list of shots.
 - Hints name the keys of a keyboard after a press on one. F gets out on firmware that can't take shots.
 - `tests/render.py` draws every page and checks that the text fits.

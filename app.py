@@ -1482,9 +1482,8 @@ class ScreenGrab(app.App):
         look.title(ctx, "Delete shot" if one else "Delete all")
         look.text(ctx, _short(self._files[self._fsel]) if one else _count(len(self._files)) + " on the badge", -45)
         look.text(ctx, "This can't be undone", -20, "WARN", look.tiny())
-        it = "it" if one else "them"
-        look.line(ctx, "Keep " + it, 18, not self._sure)
-        look.line(ctx, "Delete " + it, 48, self._sure)
+        look.line(ctx, "Keep", 18, not self._sure)
+        look.line(ctx, "Delete", 48, self._sure)
         look.hint(ctx, self.inputs.hint(C="choose", F="back"))
 
     def _draw_web(self, ctx):
