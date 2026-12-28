@@ -279,6 +279,7 @@ class ScreenGrab(app.App):
         self._am_next = 0  # ticks_ms before which auto move stays idle
         self._am_moved = 0
         self._failed = False  # the last save failed (drives the icon)
+        self._pm_said = False
         self._pm = None  # the Wi-Fi power setting to go back to when the page goes off
         self._web = None  # the WebServer while it's on (never started at boot)
         self._web_pin_on = settings.get(WEB_PIN_KEY, True)
@@ -513,7 +514,7 @@ class ScreenGrab(app.App):
             self.apply_name()
             self._web = WebServer(self, self._web_pin, self._web_idle * 60, host=self.web_host(), captive=self._web_ap is not None, portal=self._web_portal)
             self._web.start()
-            self._radio_awake(True)
+            self.web_awake()
         except Exception as e:
             print("Screengrab: web:", e)
             self.web_stop()
@@ -548,27 +549,44 @@ class ScreenGrab(app.App):
 
         return wifi.accesspoint_get_ip() if self._web_ap else wifi.get_ip()
 
-    def _radio_awake(self, on):
-        """The firmware lets the Wi-Fi radio sleep between messages, which makes the page slow and drops
-        some. It stays awake while the page is on; afterwards it goes back to what it was."""
+    def web_awake(self):
+        """Keep the Wi-Fi radio awake. The firmware lets it sleep between messages, which makes the page slow
+        and drops some, and sets that again every 10 s: so the web server calls this every 2 s."""
+        if self._web_ap:
+            return
         try:
             import network
 
             sta = network.WLAN(network.STA_IF)
-            if on and self._web_ap is None:
-                self._pm = sta.config("pm")
+            pm = sta.config("pm")
+            if pm != sta.PM_NONE:
+                self._pm = pm
                 sta.config(pm=sta.PM_NONE)
-            elif not on and self._pm is not None:
-                sta.config(pm=self._pm)
-                self._pm = None
-        except Exception as e:  # a firmware without the setting
-            print("Screengrab: Wi-Fi power:", e)
+        except Exception as e:  # the Wi-Fi is away, or a firmware without the setting
+            if not self._pm_said:
+                self._pm_said = True
+                print("Screengrab: Wi-Fi power:", e)
+
+    def _radio_rest(self):
+        """The page is off: the radio goes back to what it was."""
+        pm, self._pm = self._pm, None
+        if pm is not None:
+            try:
+                import network
+
+                network.WLAN(network.STA_IF).config(pm=pm)
+            except Exception as e:
+                print("Screengrab: Wi-Fi power:", e)
+
+    def _closes(self):
+        """Does F on the first page close the app? Not while the web page is on: it would go too."""
+        return self._cancel_quits and not self._web
 
     def web_stop(self):
         if self._web:
             self._web.stop()
             self._web = None
-            self._radio_awake(False)
+            self._radio_rest()
         if self._web_ap:
             try:
                 import wifi
@@ -1127,9 +1145,11 @@ class ScreenGrab(app.App):
     def _back(self):
         page = self._page
         if page == "main":
-            if self._cancel_quits:
+            if self._closes():
                 self._quit()
             else:
+                if self._web:
+                    eventbus.emit(ShowNotificationEvent(message="The web page is still on"))
                 self.minimise()
         elif page == "files":
             self._go("cards")
@@ -1387,7 +1407,7 @@ class ScreenGrab(app.App):
             on = i == 1 and self._tl_on or i == 2 and self._web
             look.line(ctx, name + (": on" if on else ""), -15 + 25 * i, i == self._sel)
         look.hint(ctx, "%s  %s" % ("Left + Right: shot" if self.inputs.keyboard else "E + B: take a shot",
-                                               self.inputs.hint(F="close" if self._cancel_quits else "hide")))
+                                               self.inputs.hint(F="close" if self._closes() else "hide")))
 
     def _arrows(self, ctx, up, down):
         """There is more above, or below."""

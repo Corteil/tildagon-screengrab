@@ -79,7 +79,7 @@ goes or a shot can't be saved. It never starts by itself, and closing the app st
 | Round mask | makes the corners outside the round screen black in new shots |
 | Move to card | moves shots from the badge to a card as soon as one is in |
 | Start at boot | see [Start at boot](#bootpy): it needs a few lines in `/boot.py` |
-| F key | Hide: F leaves the app running. Close: F stops it, and E + B does nothing until you open it again |
+| F key | Hide: F leaves the app running. Close: F stops it, and E + B does nothing until you open it again. While the web page is on, F only hides the app |
 | Colours | normal, high contrast or colour blind, for every app that has the setting |
 
 ## Web server

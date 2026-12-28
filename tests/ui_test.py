@@ -335,6 +335,40 @@ def test_settings():
     r.done()
 
 
+def test_leaving_with_the_web_page_on():
+    r = Rig()
+    a = r.a
+    a.minimised, a._cancel_quits, quits = 0, True, []
+    a._quit = lambda: quits.append(1)
+    a._web = FakeWeb()
+    r.keys("F"); check(not quits and a.minimised == 1, "F hides the app while the web page is on, even set to Close")
+    check(SAID[-1] == "The web page is still on", "and says so")
+    a._web = None
+    r.keys("F"); check(quits and a.minimised == 1, "with the page off, F closes it again")
+    r.done()
+
+
+def test_radio():
+    r = Rig()
+    a = r.a
+    now = {"pm": 1}
+
+    class Wlan:
+        PM_NONE = 0
+
+        def config(self, what=None, pm=None):
+            if pm is not None:
+                now["pm"] = pm
+            return now["pm"]
+    module("network", WLAN=lambda which: Wlan(), STA_IF=0)
+    a.web_awake(); check(now["pm"] == 0, "the radio stays awake while the page is on")
+    now["pm"] = 1  # the firmware does this every 10 s
+    a.web_awake(); check(now["pm"] == 0, "and is woken again")
+    a._radio_rest(); check(now["pm"] == 1 and a._pm is None, "afterwards it is as it was")
+    del sys.modules["network"]
+    r.done()
+
+
 def test_timelapse():
     r = Rig()
     a = r.a

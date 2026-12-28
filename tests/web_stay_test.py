@@ -35,6 +35,11 @@ class App:
     def web_status(self, collect):
         return {"ok": 1}
 
+    awake = 0
+
+    def web_awake(self):
+        self.awake += 1
+
     def web_idle_off(self):
         self.off = True
 
@@ -78,6 +83,10 @@ async def main():
         assert await ask(app.ip, 18080) == 200
     assert s.conns == 0
     print("ok: 200 requests")
+    n = app.awake
+    await asyncio.sleep(0.5)
+    assert app.awake >= n + 3, "the radio may go back to sleep"
+    print("ok: keeps the radio awake")
     s.idle_s, s.last_active = 1, time.ticks_ms() - 5000
     await asyncio.sleep(0.2)
     assert app.off, "it doesn't switch itself off"

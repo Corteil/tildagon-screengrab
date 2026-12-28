@@ -324,6 +324,7 @@ class WebServer:
             if time.ticks_diff(time.ticks_ms(), looked) > HOST_CHECK_MS:
                 looked = time.ticks_ms()
                 self._follow()
+                self.app.web_awake()
             if self.conns >= MAX_CONNS:  # leave the rest queued in the listen backlog
                 await asyncio.sleep_ms(ACCEPT_POLL_MS)
                 continue
