@@ -1469,7 +1469,10 @@ class ScreenGrab(app.App):
         if self._ui_ms > 0:
             ctx.rgba(0, 0, 0, 0.72).rectangle(-120, 42, 240, 78).fill()
             look.text(ctx, _short(self._files[self._fsel]), 57)
-            look.hint(ctx, self.inputs.hint(C="menu", F="back"))
+            does = "move, delete" if self._dest() else "delete"
+            if self.inputs.keyboard and look.which() == 1:  # "Enter: move, delete" is too wide in large text
+                does = "more"
+            look.hint(ctx, self.inputs.hint(C=does, F="back"))
 
     def _draw_menu(self, ctx):
         self._shot(ctx)
