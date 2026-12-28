@@ -1439,7 +1439,7 @@ class ScreenGrab(app.App):
             look.text(ctx, self._title(name), y, "ACCENT" if picked else "TEXT")
             look.text(ctx, ", ".join(about), y + 20, ("ACCENT" if look.which() == 1 else "TEXT") if picked else "MUTED", look.tiny())
         self._arrows(ctx, top > 0, top + 3 < len(self._stor))
-        look.hint(ctx, self.inputs.hint(C="open", B="save"))
+        look.hint(ctx, self.inputs.hint(C="open", B="select"))
 
     def _draw_files(self, ctx):
         look.title(ctx, self._title(self._stor[self._ssel][0]))

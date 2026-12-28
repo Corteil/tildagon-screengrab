@@ -53,7 +53,7 @@ go to `/screenshots` on the badge, which keeps the newest 6.
 
 ### Shots
 
-**Select card** lists the badge and each card. C opens one, and B saves new shots there ("In use"). The space left
+**Select card** lists the badge and each card. C opens one, and B selects it for new shots ("In use"). The space left
 is shown when there isn't much: under 5 MB on a card, or 200 KB on the badge.
 
 The newest shot is first. C shows it on the whole screen, where E and B go to the ones beside it, and C opens its

@@ -227,7 +227,7 @@ def test_shots():
     r.keys("C")
     check(a._page == "cards" and a._stor[a._ssel][0] == "sdcard_1", "Shots: opens on the one in use")
     r.keys("A B")
-    check(SETTINGS["screengrab_card"] == "flash" and a._tname == "flash", "B: save here")
+    check(SETTINGS["screengrab_card"] == "flash" and a._tname == "flash", "B: select")
     r.keys("D B A C")
     check(SETTINGS["screengrab_card"] == "sdcard_1" and a._page == "files", "C: open")
     check(a._extras() == ("Move all to a card", "Delete all") and a._lrow == 2, "the badge's list starts on its newest shot")
