@@ -1439,7 +1439,9 @@ class ScreenGrab(app.App):
             look.text(ctx, self._title(name), y, "ACCENT" if picked else "TEXT")
             look.text(ctx, ", ".join(about), y + 20, ("ACCENT" if look.which() == 1 else "TEXT") if picked else "MUTED", look.tiny())
         self._arrows(ctx, top > 0, top + 3 < len(self._stor))
-        look.hint(ctx, self.inputs.hint(C="open", B="select"))
+        opens, selects = self.inputs.hint(C="open"), self.inputs.hint(B="select")
+        # "Right: select" only fits on the upper row, which is wider.
+        look.hint(ctx, selects + "  " + opens if self.inputs.keyboard else opens + "  " + selects)
 
     def _draw_files(self, ctx):
         look.title(ctx, self._title(self._stor[self._ssel][0]))
