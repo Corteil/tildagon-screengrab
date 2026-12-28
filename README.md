@@ -40,7 +40,7 @@ any app.
 |---|---|
 | A / D | move through a list |
 | E / B | change a value, or the shot shown. They act when you let go, because together they take a shot |
-| C | choose |
+| C | select |
 | F | back; from the first page, hide the app (or close it: see **F key**) |
 
 The first page says where shots are being saved, in words and in the icon: a dot for a card, a ring for

@@ -1458,7 +1458,7 @@ class ScreenGrab(app.App):
             if i < rows:
                 look.line(ctx, extras[i] if i < len(extras) else _short(self._files[i - len(extras)]), y, i == self._lrow)
         self._arrows(ctx, top > 0, top + len(ROW_Y) < rows)
-        look.hint(ctx, self.inputs.hint(C="choose" if self._lrow < len(extras) else "view", F="back"))
+        look.hint(ctx, self.inputs.hint(C="select" if self._lrow < len(extras) else "view", F="back"))
 
     def _shot(self, ctx):
         ctx.image(self._stor[self._ssel][1] + "/" + self._files[self._fsel], -120, -120, 240, 240)
@@ -1477,7 +1477,7 @@ class ScreenGrab(app.App):
         look.title(ctx, _short(self._files[self._fsel]).split(" ")[0])
         for i, (_, label) in enumerate(self._menu_items()):
             look.line(ctx, label, -28 + 30 * i, i == self._msel)
-        look.hint(ctx, self.inputs.hint(C="choose", F="back"))
+        look.hint(ctx, self.inputs.hint(C="select", F="back"))
 
     def _draw_ask(self, ctx):
         one = self._asking == "one"
@@ -1486,7 +1486,7 @@ class ScreenGrab(app.App):
         look.text(ctx, "This can't be undone", -20, "WARN", look.tiny())
         look.line(ctx, "Keep", 18, not self._sure)
         look.line(ctx, "Delete", 48, self._sure)
-        look.hint(ctx, self.inputs.hint(C="choose", F="back"))
+        look.hint(ctx, self.inputs.hint(C="select", F="back"))
 
     def _draw_web(self, ctx):
         look.title(ctx, "Web page: on" if self._web else "Web page")
