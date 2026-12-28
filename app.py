@@ -2,7 +2,7 @@
 Screengrab for the Tildagon badge.
 
 Launch once and press F/CANCEL to send it to the background (or switch on
-"Start at boot" on the settings tile), then hold LEFT and RIGHT together in any app to
+"Start at boot" in the settings), then hold LEFT and RIGHT together in any app to
 save the current screen as a PNG named shot_<number>_<YYYYMMDD-HHMMSS>.png.
 The stamp is UTC (the clock is set over NTP when Wi-Fi is up); with no clock a
 random UUID stands in as the unique reference.
@@ -10,11 +10,14 @@ random UUID stands in as the unique reference.
 Shots go to a mounted storage card when there is one: any top-level mount of
 at least 256 KiB (found from the mount table, so the port and mount name
 don't matter), and the menu can pin one when several are mounted. Otherwise
-they go to /screenshots in badge flash (oldest are deleted to keep
-MAX_INTERNAL). Open the app to move the flash shots onto the card or delete
-them, or press RIGHT for the storage tile: every storage with its shot count
-and free space, a choice of where new shots go, and a browser with a full
-screen viewer, whose options menu (OK) moves or deletes single shots.
+they go to /screenshots on the badge (oldest are deleted to keep
+MAX_INTERNAL).
+
+The pages: Screengrabs (cards, their shots, one shot and its menu), Time-lapse, Web
+page (its settings, then the address and QR codes) and Settings. LEFT and RIGHT
+act when they are let go, because together they take a shot. Inside, and for
+the web page, the badge's own storage is "flash" and a card is its mount name;
+on the screen they are "Badge" and the card's own name.
 
 The frame comes from display.get_framebuffer() (240x240 RGB565,
 byte-swapped) and is written by pngenc.py as a compressed PNG, which the
@@ -37,12 +40,13 @@ import vfs
 
 from app_components.dialog import TextDialog
 
-from events.input import Buttons, BUTTON_TYPES, ButtonDownEvent, ButtonUpEvent
+from events.input import BUTTON_TYPES, ButtonDownEvent, ButtonUpEvent
 from events.keyboard import KEYBOARD_BUTTONS
 from system.eventbus import eventbus
 from system.scheduler.events import RequestForegroundPushEvent
 from system.notification.events import ShowNotificationEvent
 
+from . import inputs, look, sdcards
 from .pngenc import write_png
 
 W = H = 240
@@ -81,14 +85,14 @@ WEB_IDLES = (0, 1, 5, 10, 30, 60)
 SHOT_CHARS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-."
 FREE_REFRESH_MS = {"flash": 120000}  # statvfs on the badge flash takes ~700 ms; cards are instant
 
-MENU = ("Move flash to SD", "Delete flash shots")
-SETTINGS = ("Start at boot", "F key", "Save to", "Auto move")
-CAPTURE = ("Delay", "Interval", "Round mask", "Timelapse")
-WEBROWS = ("Server", "PIN", "Network", "AP pass", "Idle off", "Name")
-
-ICON_GREEN = (0.0, 0.85, 0.3)
-ICON_AMBER = (1.0, 0.75, 0.2)
-ICON_RED = (1.0, 0.3, 0.3)
+MENU = ("Screengrabs", "Time-lapse", "Web page", "Settings")
+SETTINGS = ("Save to", "Delay", "Round mask", "Move to card", "Start at boot", "F key", "Colours")
+LAPSE = ("One every", "Round mask")
+WEBROWS = ("Ask for a PIN", "Network", "Turn off after", "Name", "Password")
+ROW_Y = (-61, -33, -5, 23, 51)
+SAY_MS = 2500
+LOW_CARD, LOW_BADGE = 5 << 20, 200 << 10  # less free than this is worth showing
+MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 
 
 try:
@@ -163,17 +167,36 @@ def _fmt_secs(n):
 
 
 def _short(name):
-    """shot_0008_20261024-170312.png -> '0008 20261024-170312'."""
+    """shot_0008_20261024-170312.png -> '0008  24 Oct 17:03'."""
     num, _, rest = name[5:-4].partition("_")
-    if len(rest) > 15:
-        rest = rest[:8]  # a UUID: its first 8 hex digits are plenty
-    return num + " " + rest if rest else num
+    if len(rest) == 15 and rest[8] == "-" and rest[4:6].isdigit() and 1 <= int(rest[4:6]) <= 12:
+        return "%s  %d %s %s:%s" % (num, int(rest[6:8]), MONTHS[int(rest[4:6]) - 1], rest[9:11], rest[11:13])
+    return num + "  " + rest[:8] if rest else num  # a UUID: its first 8 hex digits are plenty
 
 
-def _chevron(ctx, x, direction):
-    ctx.rgb(0.45, 0.5, 0.65).begin_path()
-    ctx.move_to(x - 4 * direction, -7).line_to(x + 4 * direction, 0).line_to(x - 4 * direction, 7)
-    ctx.close_path().fill()
+def _count(n):
+    return "No shots" if not n else "%d shot%s" % (n, "" if n == 1 else "s")
+
+
+def _minutes(seconds):
+    return None if seconds is None else max(1, (seconds + 59) // 60)
+
+
+def _next(ladder, value, step):
+    """The next choice up or down, round again at the ends. value may be one that isn't on the list."""
+    i = min(range(len(ladder)), key=lambda k: abs(ladder[k] - value))
+    return ladder[(i + step) % len(ladder)]
+
+
+def _why(e):
+    """An error, in words."""
+    if _errno(e) == ENOSPC or "full" in str(e):
+        return "No room left"
+    if _errno(e) == 2:  # ENOENT
+        return "The shot has gone"
+    if _errno(e) in (5, 19):  # EIO, ENODEV
+        return "The card has gone"
+    return "It didn't work: %s" % e
 
 
 def _exists(path):
@@ -230,21 +253,24 @@ class ScreenGrab(app.App):
         super().__init__()
         # Custom firmware builds may lack the framebuffer grab; do nothing then.
         self._unsupported = not hasattr(display, "get_framebuffer")
+        look.load()
+        self.inputs = inputs.Inputs(self)
         if self._unsupported:
             self._warned = False
             return
-        self.button_states = Buttons(self)
         self._sink = _Focused()
         self._held = set()
         self._armed = True
         self._pending = None
         self.count = 0
         self.last = None
-        self.status = ""
-        self._sel = 0
-        self._cnt = (None, 0)  # (SD shots or None, flash shots), refreshed in update
-        self._cnt_ms = 0
-        self._confirm = False
+        self._page = "main"  # cards, files, view, menu, ask; lapse; web, connect, join, signin; settings
+        self.status = ""  # the message showing, its colour and since when
+        self._colour, self._said_at = "TEXT", 0
+        self._titles = {}  # what cards are called
+        self._mounted = ()
+        self._sel = 0  # the picked line: here on the main page
+        self._cnt_ms = 0  # until the main page looks again where shots go
         self._autostart = settings.get(AUTOSTART_KEY, False)
         self._cancel_quits = settings.get(QUIT_KEY, False)
         self._card_pref = settings.get(CARD_KEY)
@@ -253,6 +279,8 @@ class ScreenGrab(app.App):
         self._am_next = 0  # ticks_ms before which auto move stays idle
         self._am_moved = 0
         self._failed = False  # the last save failed (drives the icon)
+        self._pm_said = False
+        self._pm = None  # the Wi-Fi power setting to go back to when the page goes off
         self._web = None  # the WebServer while it's on (never started at boot)
         self._web_pin_on = settings.get(WEB_PIN_KEY, True)
         self._web_net = settings.get(WEB_NET_KEY, "wifi")
@@ -262,12 +290,10 @@ class ScreenGrab(app.App):
         name = settings.get(NAME_KEY, DEFAULT_NAME)
         self._name = name if valid_name(name) else DEFAULT_NAME
         self._tdlg = None  # the firmware's TextDialog while the name is being typed
-        self._wview = 0  # 0 the option rows, 1 the connection card, 2 the join QR, 3 the sign-in QR
         self._qr = None  # (text, size, modules) of the last QR drawn, so a redraw is free
         self._qr_signins = 0  # the server's sign-in count when the showing code was made
         self._web_pin = None
         self._web_ap = None  # (ssid, password) while the hotspot is up
-        self._web_err = ""
         self._free_cache = {}
         self._last_sig = None  # of the last frame drawn, so an unchanged screen isn't redrawn
         self._delay_s = settings.get(DELAY_KEY, 0)
@@ -277,23 +303,14 @@ class ScreenGrab(app.App):
         self._tl_on = False  # time-lapse running (never persisted or started at boot)
         self._tl_next = 0
         self._tl_count = 0
-        self._editing = False  # UP/DOWN change the highlighted number on the capture tile
-        self._sset = 0  # highlighted row on the settings tile
-        self._cset = 0  # highlighted row on the capture tile
-        self._wset = 0  # highlighted row on the web tile
-        self._nav_dir = None  # "L"/"R": the first of LEFT/RIGHT held on the main screen
-        self._nav_spoiled = False  # both were held: that's the grab combo, not navigation
         self._sizes = {}  # (mount path, fs id) -> total bytes, which never change
         self._queue = []  # flash shots still to move
-        self._moved = 0
-        # Storage tile: face 0 is the main menu, face 1 the storage tile, whose
-        # level 0 lists storages and level 1 the shots on one of them. Face 5
-        # is the viewer: one shot full screen, with an options menu on OK.
-        self._menu = False  # the viewer's options menu is open
-        self._msel = 0  # its highlighted row
-        self._mconfirm = False  # the highlighted action is waiting for a second OK
-        self._face = 0
-        self._lvl = 0
+        self._moved = self._moving = 0
+        self._row = 0  # the picked line on a page of settings
+        self._lrow = 0  # and in the list of shots
+        self._msel = 0  # and in a shot's menu
+        self._asking, self._sure = "one", False
+        self._tap, self._tap_off = None, False  # LEFT or RIGHT is down; both were, so it isn't for the page
         self._stor = []  # (name, dir, shot count, free bytes)
         self._tname = "flash"
         self._ssel = 0
@@ -329,7 +346,7 @@ class ScreenGrab(app.App):
         if wait:
             self._timer_at = time.ticks_add(time.ticks_ms(), wait * 1000)
             if wait >= NOTIFY_DELAY_S:
-                eventbus.emit(ShowNotificationEvent(message="Grab in %d s" % wait))
+                eventbus.emit(ShowNotificationEvent(message="Shot in %d s" % wait))
         else:
             # Grab now, before any notification is drawn; write later.
             self._pending = display.get_framebuffer()
@@ -350,10 +367,12 @@ class ScreenGrab(app.App):
         mount table is used rather than statvfs on every root entry, because
         statvfs on the badge's own flash takes ~700 ms each."""
         names = []
+        self._mounted = []
         for fs, path in vfs.mount():
             if path == "/" or path.count("/") != 1 or path in NOT_CARDS:
                 continue
             key = (path, id(fs))
+            self._mounted.append(key)
             if key not in self._sizes:
                 try:
                     v = os.statvfs(path)
@@ -463,7 +482,7 @@ class ScreenGrab(app.App):
         """Move the next queued flash shot to the SD card."""
         sd = self._sd_dir()
         if sd is None:
-            raise OSError("SD removed")
+            raise OSError(19)
         self._move_file(INTERNAL_DIR, self._queue[0], sd)
         self._queue.pop(0)
         self._moved += 1
@@ -489,20 +508,17 @@ class ScreenGrab(app.App):
                 ip = wifi.accesspoint_get_ip()  # the hotspot's DHCP offers this as the DNS server too, so phones ask the badge
                 network.WLAN(network.AP_IF).ifconfig((ip, "255.255.255.0", ip, ip))
             elif not wifi.status():
-                self._web_err = "No Wi-Fi"
-                return self._web_err
+                return "No Wi-Fi. Join it in the badge's settings"
             self._web_pin = "%06d" % (int.from_bytes(os.urandom(4), "big") % 1000000) if self._web_pin_on else None
             gc.collect()
             self.apply_name()
-            host = wifi.accesspoint_get_ip() if self._web_ap else wifi.get_ip()
-            self._web = WebServer(self, self._web_pin, self._web_idle * 60, host=host, captive=self._web_ap is not None, portal=self._web_portal)
+            self._web = WebServer(self, self._web_pin, self._web_idle * 60, host=self.web_host(), captive=self._web_ap is not None, portal=self._web_portal)
             self._web.start()
-            self._web_err = ""
-            self._wview = 1  # show the big connection card
+            self.web_awake()
         except Exception as e:
-            self._web_err = str(e)[:40] or "error"
+            print("Screengrab: web:", e)
             self.web_stop()
-            return self._web_err
+            return "The web page didn't start: %s" % e
         return ""
 
     def _new_ap_password(self):
@@ -527,10 +543,50 @@ class ScreenGrab(app.App):
         """Is <name>.local answering already, or only after a restart?"""
         return _BOOT_NAME == self._name
 
+    def web_host(self):
+        """The badge's address, or None while the Wi-Fi is away."""
+        import wifi
+
+        return wifi.accesspoint_get_ip() if self._web_ap else wifi.get_ip()
+
+    def web_awake(self):
+        """Keep the Wi-Fi radio awake. The firmware lets it sleep between messages, which makes the page slow
+        and drops some, and sets that again every 10 s: so the web server calls this every 2 s."""
+        if self._web_ap:
+            return
+        try:
+            import network
+
+            sta = network.WLAN(network.STA_IF)
+            pm = sta.config("pm")
+            if pm != sta.PM_NONE:
+                self._pm = pm
+                sta.config(pm=sta.PM_NONE)
+        except Exception as e:  # the Wi-Fi is away, or a firmware without the setting
+            if not self._pm_said:
+                self._pm_said = True
+                print("Screengrab: Wi-Fi power:", e)
+
+    def _radio_rest(self):
+        """The page is off: the radio goes back to what it was."""
+        pm, self._pm = self._pm, None
+        if pm is not None:
+            try:
+                import network
+
+                network.WLAN(network.STA_IF).config(pm=pm)
+            except Exception as e:
+                print("Screengrab: Wi-Fi power:", e)
+
+    def _closes(self):
+        """Does F on the first page close the app? Not while the web page is on: it would go too."""
+        return self._cancel_quits and not self._web
+
     def web_stop(self):
         if self._web:
             self._web.stop()
             self._web = None
+            self._radio_rest()
         if self._web_ap:
             try:
                 import wifi
@@ -542,17 +598,13 @@ class ScreenGrab(app.App):
         gc.collect()
 
     def web_idle_off(self):
-        self._wview = 0
         self.web_stop()
-        eventbus.emit(ShowNotificationEvent(message="Web server off (idle)"))
+        eventbus.emit(ShowNotificationEvent(message="Web page off: nobody used it"))
 
     def web_url(self):
         if not self._web:
             return ""
-        import wifi
-
-        ip = wifi.accesspoint_get_ip() if self._web_ap else wifi.get_ip()
-        return "http://%s%s" % (ip, "" if self._web.port == 80 else ":%d" % self._web.port)
+        return "http://%s%s" % (self.web_host() or self._web.host, "" if self._web.port == 80 else ":%d" % self._web.port)
 
     def _free_cached(self, name):
         now = time.ticks_ms()
@@ -572,7 +624,7 @@ class ScreenGrab(app.App):
         return {
             "target": self._target_name(cards),
             "storages": [
-                {"name": n, "count": len(self._shots(d)), "free": self._free_cached(n)}
+                {"name": n, "title": self._title(n), "count": len(self._shots(d)), "free": self._free_cached(n)}
                 for n, d in self._storages()
             ],
             "timelapse": {"on": self._tl_on, "count": self._tl_count},
@@ -622,22 +674,6 @@ class ScreenGrab(app.App):
             "shots": [{"n": n, "s": os.stat(d + "/" + n)[6]} for n in names[offset:offset + limit]],
         }
 
-    def _forget_file(self, d, name):
-        """Keep the Storage tile's list straight when a shot goes away behind it."""
-        self._cnt_ms = 0
-        viewing = self._face == 5 or (self._face == 1 and self._lvl >= 1)
-        if viewing and self._stor and self._stor[self._ssel][1] == d and name in self._files:
-            shown = self._face == 5 and self._files[self._fsel] == name
-            self._files.remove(name)
-            self._fsel = min(self._fsel, max(0, len(self._files) - 1))
-            if not self._files:
-                if self._face == 5:
-                    self._close_view()
-                self._lvl = 1
-            elif shown:
-                self._menu, self._mconfirm = False, False
-                self._show()
-
     def web_delete(self, storage, name):
         path = self.web_shot_path(storage, name)
         if not path:
@@ -680,7 +716,7 @@ class ScreenGrab(app.App):
         """Move flash shots onto a card, oldest first, one per tick, whenever a
         card is mounted. It stays out of the way while the storage tile is
         open, and does nothing if you chose to save to flash."""
-        if not self._automove or self._face in (1, 5) or self._queue or self._card_pref == "flash":
+        if not self._automove or self._page in ("cards", "files", "view", "menu", "ask") or self._queue or self._card_pref == "flash":
             return
         now = time.ticks_ms()
         if time.ticks_diff(now, self._am_next) < 0:
@@ -689,7 +725,7 @@ class ScreenGrab(app.App):
         sd = self._sd_dir() if shots else None
         if sd is None:  # nothing to move, or no card yet: look again shortly
             if self._am_moved:
-                eventbus.emit(ShowNotificationEvent(message="Moved %d to SD" % self._am_moved))
+                eventbus.emit(ShowNotificationEvent(message="Moved %d to a card" % self._am_moved))
                 self._am_moved = 0
             self._am_next = time.ticks_add(now, 3000)
             return
@@ -697,7 +733,7 @@ class ScreenGrab(app.App):
             self._move_file(INTERNAL_DIR, shots[0], sd)
             self._am_moved += 1
         except Exception as e:
-            self.status = "Auto move: %s" % e
+            print("Screengrab: move:", e)
             self._am_moved = 0
             self._am_next = time.ticks_add(now, 60000)  # e.g. card full: don't hammer it
 
@@ -718,7 +754,7 @@ class ScreenGrab(app.App):
 
     def _stop_timelapse(self, why=""):
         self._tl_on = False
-        msg = "Timelapse stopped: %d shots" % self._tl_count
+        msg = "Time-lapse stopped: %s" % _count(self._tl_count).lower()
         eventbus.emit(ShowNotificationEvent(message=msg + (" (%s)" % why if why else "")))
 
     def background_update(self, delta):
@@ -737,12 +773,11 @@ class ScreenGrab(app.App):
             if silent:
                 self._tl_count += 1
             self._failed = False
-            self.status = ""
-            msg = "Saved to %s: %s" % ("SD" if external else "flash", self.last.rsplit("/", 1)[1])
+            where = self._title(self.last.split("/")[1]) if external else "the badge"
+            msg = "Saved %s to %s" % (self.last.rsplit("/", 1)[1][5:9], where)
         except Exception as e:
             self._failed = True
-            self.status = "Failed: %s" % e
-            msg = "Screengrab failed"
+            msg = "Shot not saved. %s" % _why(e)
             print("Screengrab:", e)
             if silent:
                 self._stop_timelapse("save failed")
@@ -752,108 +787,146 @@ class ScreenGrab(app.App):
 
     # --- ui ---------------------------------------------------------------
 
-    def _counts(self):
-        sd = self._sd_dir()
-        return (len(self._shots(sd)) if sd else None), len(self._shots(self._flash_dir()))
+    def _title(self, name):
+        """What to call a storage: "Badge", or the card's name and place."""
+        if name == "flash":
+            return "Badge"
+        key = next((k for k in self._sizes if k[0] == "/" + name and k in self._mounted), name)
+        if key not in self._titles:
+            if name.startswith("sdcard"):
+                try:
+                    self._titles[key] = sdcards.Card("/" + name).title
+                except Exception as e:
+                    print("Screengrab: card name:", e)
+                    return name
+            else:
+                self._titles[key] = name
+        return self._titles[key]
 
-    def _enabled(self, i):
-        sd, flash = self._cnt
-        return i >= 2 or flash > 0 and (sd is not None if i == 0 else True)
+    def _say(self, text, colour="TEXT"):
+        """A message over the page for 2.5 s. The buttons go on working."""
+        self.status, self._colour = text, colour
+        self._said_at = time.ticks_ms()
 
-    def _slabel(self, i):
-        if i == 0:
-            return "Start at boot: " + ("ON" if self._autostart else "OFF")
-        if i == 1:
-            return "F key: " + ("quit" if self._cancel_quits else "background")
-        if i == 2:
-            return "Save to: " + (self._card_pref or "auto")
-        return "Auto move: " + ("ON" if self._automove else "OFF")
+    def _go(self, page):
+        self._page, self.status = page, ""
 
-    def _clabel(self, i):
-        if i == 2:
-            return "Round mask: " + ("ON" if self._mask else "OFF")
-        if i == 3:
-            return "Stop timelapse (%d)" % self._tl_count if self._tl_on else "Start timelapse"
-        value = _fmt_secs(self._delay_s if i == 0 else self._interval_s)
-        if self._editing and i == self._cset:
-            value = "< %s >" % value
-        return ("Delay: " if i == 0 else "Interval: ") + value
+    def _taps(self, keys):
+        """keys, with LEFT and RIGHT counted when they are let go, and not at all if both were down: together
+        they take a shot."""
+        out = [k for k in keys if k not in COMBO]
+        fresh = [k for k in COMBO if k in keys]
+        down = [k for k in COMBO if self.inputs.held(k)]
+        if self._tap is None and (fresh or down):
+            self._tap = (fresh or down)[0]
+        if len(set(fresh + down)) == 2:
+            self._tap_off = True
+        if not down:
+            if self._tap and not self._tap_off:
+                out.append(self._tap)
+            self._tap, self._tap_off = None, False
+        return out
 
-    def _wlabel(self, i):
-        if i == 0:
-            return "Server: " + ("ON" if self._web else "OFF")
-        if i == 1:
-            return "PIN: " + ("ON" if self._web_pin_on else "OFF")
-        if i == 2:
-            if self._web_net != "hotspot":
-                return "Network: Wi-Fi"
-            return "Network: Hotspot" if self._web_portal else "Network: Hotspot (quiet)"
-        if i == 3:
-            return "AP pass: " + ("4 words" if self._web_words else "8 chars")
-        if i == 5:
-            return "Name: " + self._name
-        value = "never" if not self._web_idle else "%d min" % self._web_idle
-        if self._editing and i == self._wset:
-            value = "< %s >" % value
-        return "Idle off: " + value
+    async def _on_foreground(self, _):
+        """Back in front: the screen holds another app's last frame, so draw again."""
+        look.load()
+        self._last_sig = None
 
-    def _qr_code(self):
-        """Make a new one-time sign-in code, if signing in needs one."""
-        web = self._web
-        if web and web.pin:
-            web.new_qr_token()
-            self._qr_signins = web.signins
+    def _set(self, key, value):
+        settings.set(key, value)
+        settings.save()
 
-    def _wrestart(self):
-        """Apply a changed web option to a server that is already running."""
-        if self._web:
-            self.web_stop()
-            self.status = self.web_start() or "Restarted"
+    # Settings: the lines, their values and changing them. The web page's are done the same way.
 
-    def _wtoggle(self, i):
-        """Act on row i of the web tile."""
-        if i == 0:
+    def _rows(self):
+        return {"settings": SETTINGS, "lapse": LAPSE, "web": WEBROWS}[self._page]
+
+    def _value(self, row):
+        if row == "Save to":
+            return self._title(self._card_pref) if self._card_pref else "Auto"
+        if row == "Delay":
+            return _fmt_secs(self._delay_s)
+        if row == "One every":
+            return _fmt_secs(self._interval_s)
+        if row == "F key":
+            return "Close" if self._cancel_quits else "Hide"
+        if row == "Colours":
+            return look.NAMES[look.which()]
+        if row == "Network":
+            return "Wi-Fi" if self._web_net != "hotspot" else "Hotspot" if self._web_portal else "Quiet hotspot"
+        if row == "Ask for a PIN":
+            return "Yes" if self._web_pin_on else "No"
+        if row == "Turn off after":
+            return "%d min" % self._web_idle if self._web_idle else "Never"
+        if row == "Name":
+            return self._name
+        if row == "Password":
+            return "4 words" if self._web_words else "8 letters"
+        return "On" if {"Round mask": self._mask, "Move to card": self._automove, "Start at boot": self._autostart}[row] else "Off"
+
+    def _change(self, row, step):
+        if row == "Save to":
+            options = [None, "flash"] + self._cards()
+            i = options.index(self._card_pref) if self._card_pref in options else 0
+            self.set_option("save_to", options[(i + step) % len(options)])
+        elif row == "Delay":
+            self.set_option("delay", _next(DELAYS, self._delay_s, step))
+        elif row == "One every":
+            self.set_option("interval", _next(INTERVALS, self._interval_s, step))
+        elif row == "Round mask":
+            self.set_option("mask", not self._mask)
+        elif row == "Move to card":
+            self._automove = not self._automove
+            self._set(AUTOMOVE_KEY, self._automove)
+            self._am_next = 0
+        elif row == "Start at boot":
+            self._autostart = not self._autostart
+            self._set(AUTOSTART_KEY, self._autostart)
+        elif row == "F key":
+            self._cancel_quits = not self._cancel_quits
+            self._set(QUIT_KEY, self._cancel_quits)
+        elif row == "Colours":
+            look.change(step)
+        elif row == "Turn off after":
+            self._web_idle = _next(WEB_IDLES, self._web_idle, step)
+            self._set(WEB_IDLE_KEY, self._web_idle)
             if self._web:
-                self.web_stop()
-                self.status = "Web server off"
-            else:
-                self.status = self.web_start() or "Web server on"
-        elif i == 1:
-            self._web_pin_on = not self._web_pin_on
-            settings.set(WEB_PIN_KEY, self._web_pin_on)
-            settings.save()
-            self._wrestart()
-            self.status = "PIN required" if self._web_pin_on else "Open: no PIN!"
-        elif i == 2:
-            # Wi-Fi -> Hotspot (the phone is shown a sign-in page) -> Hotspot (quiet: says "online") -> Wi-Fi
-            if self._web_net != "hotspot":
-                self._web_net, self._web_portal = "hotspot", True
-            elif self._web_portal:
-                self._web_portal = False
-            else:
-                self._web_net, self._web_portal = "wifi", True
-            settings.set(WEB_NET_KEY, self._web_net)
-            settings.set(WEB_PORTAL_KEY, self._web_portal)
-            settings.save()
-            self._wrestart()
-            self.status = ("Your Wi-Fi" if self._web_net != "hotspot" else
-                           "Phone gets a sign-in page" if self._web_portal else "Says 'online' to phones")
-        elif i == 3:
-            self._web_words = not self._web_words
-            settings.set(WEB_WORDS_KEY, self._web_words)
-            self._new_ap_password()  # a new style means a new password; phones must rejoin
-            self._wrestart()
-            self.status = "New: 4 short words" if self._web_words else "New: 8 characters"
-        elif i == 5:
+                self._web.idle_s = self._web_idle * 60
+                self._web.last_active = time.ticks_ms()
+        elif row == "Name":
             self._name_dialog()
         else:
-            self._editing = True
-            self.status = "UP/DOWN to change"
+            if row == "Network":     # a hotspot shows phones a sign-in page; a quiet one says it is online
+                kinds = (("wifi", True), ("hotspot", True), ("hotspot", False))
+                at = 0 if self._web_net != "hotspot" else 1 if self._web_portal else 2
+                self._web_net, self._web_portal = kinds[(at + step) % 3]
+                settings.set(WEB_NET_KEY, self._web_net)
+                self._set(WEB_PORTAL_KEY, self._web_portal)
+            elif row == "Ask for a PIN":
+                self._web_pin_on = not self._web_pin_on
+                self._set(WEB_PIN_KEY, self._web_pin_on)
+            elif row == "Password":
+                self._web_words = not self._web_words
+                settings.set(WEB_WORDS_KEY, self._web_words)
+                self._new_ap_password()  # a new style means a new password; phones must rejoin
+            if self._web:  # put it to use
+                self.web_stop()
+                self._web_begin()
+
+    def _web_begin(self):
+        """Start the web page. True if it is on."""
+        why = self.web_start()
+        self.inputs.flush()  # it can take a while
+        if why:
+            self._say(why, "BAD")
+        return not why
+
+    # The badge's name, typed.
 
     def _name_dialog(self):
         """Ask for the name with the firmware's own text entry: the badge's buttons pick
         letters, and a USB keyboard types straight into it."""
-        dlg = TextDialog("Badge name", self, on_complete=self._name_done, on_cancel=self._name_cancel)
+        dlg = TextDialog("Badge name", self, on_complete=self._name_done, on_cancel=self._name_close)
         dlg.text = self._name
         self._tdlg = dlg
         self.overlays.append(dlg)
@@ -865,7 +938,7 @@ class ScreenGrab(app.App):
                 self.overlays.remove(self._tdlg)
             eventbus.remove(ButtonDownEvent, self._name_extra_keys, self)
             self._tdlg = None
-        self.button_states.clear()
+        self.inputs.flush()
 
     def _name_extra_keys(self, event):
         """Enter and Escape on a USB keyboard: the firmware dialog doesn't act on those."""
@@ -879,131 +952,28 @@ class ScreenGrab(app.App):
         elif KEYBOARD_BUTTONS["ESCAPE"] in event.button and event.button.find_parent_in_group("Keyboard"):
             dlg._cleanup()
             dlg._result = False
-            self._name_cancel()
+            self._name_close()
 
     def _name_done(self):
         text = (self._tdlg.text if self._tdlg else "").strip().lower()
         self._name_close()
-        if not valid_name(text):
-            self.status = "Use a-z 0-9 - (24 max)"
-            return
-        self._name = text
-        settings.set(NAME_KEY, text)
-        settings.save()
-        self.apply_name()
-        self.status = "Saved" if self.name_live() else "Saved: restart for .local"
-
-    def _name_cancel(self):
-        self._name_close()
-        self.status = "Name unchanged"
-
-    def _wnudge(self, step):
-        i = min(range(len(WEB_IDLES)), key=lambda k: abs(WEB_IDLES[k] - self._web_idle))
-        self._web_idle = WEB_IDLES[max(0, min(len(WEB_IDLES) - 1, i + step))]
-        settings.set(WEB_IDLE_KEY, self._web_idle)
-        if self._web:
-            self._web.idle_s = self._web_idle * 60
-            self._web.last_active = time.ticks_ms()
-        self.status = "Switches off after %d min" % self._web_idle if self._web_idle else "Stays on"
-
-    def _update_web(self, b, tap):
-        step = b.pressed(BUTTON_TYPES["DOWN"]) - b.pressed(BUTTON_TYPES["UP"])
-        confirm = b.pressed(BUTTON_TYPES["CONFIRM"])
-        if self._wview and not self._web:
-            self._wview = 0
-        if self._wview:  # the connection card and its QR pages
-            if step > 0:
-                self._wview = 0
-                return
-            if step < 0:  # back a page
-                self._wview = 1 if self._wview == 3 and not self._web_ap else max(1, self._wview - 1)
-                return
-            if confirm:
-                if self._wview == 1:
-                    self._wview = 2 if self._web_ap else 3
-                elif self._wview == 2:
-                    self._wview = 3
-                if self._wview == 3:
-                    self._qr_code()  # a fresh one-time code each time the sign-in page is opened or asked for
-                return
-        elif self._editing:
-            if step:
-                self._wnudge(-step)
-            if tap == "R" or confirm:
-                self._editing = False
-                settings.save()
-                self.status = ""
-            return
-        if tap == "R":
-            self._back()
-            return
-        if tap == "L":
-            self._face, self.status = 2, ""
-            return
-        if self._wview:
-            return
-        if step < 0 and self._wset == 0 and self._web:  # UP from the top row goes back to the card
-            self._wview = 1
-            return
-        if step:
-            self._wset = (self._wset + step) % len(WEBROWS)
-            self.status = ""
-        if confirm:
-            self._wtoggle(self._wset)
-
-    def _toggle(self, i):
-        """Change setting i on the settings tile."""
-        if i == 0:
-            self._autostart = not self._autostart
-            settings.set(AUTOSTART_KEY, self._autostart)
-            self.status = "Applies next boot"
-        elif i == 1:
-            self._cancel_quits = not self._cancel_quits
-            settings.set(QUIT_KEY, self._cancel_quits)
-            self.status = "F quits" if self._cancel_quits else "F backgrounds"
-        elif i == 2:
-            cards = self._cards()
-            options = [None, "flash"] + cards
-            k = options.index(self._card_pref) if self._card_pref in options else 0
-            self._card_pref = options[(k + 1) % len(options)]
-            settings.set(CARD_KEY, self._card_pref)
-            self._tname = self._target_name(cards)
-            self.status = "Saving to " + self._tname
+        if self.set_option("name", text):
+            self._say("Not saved. Use a to z, 0 to 9 and -", "BAD")
         else:
-            self._automove = not self._automove
-            settings.set(AUTOMOVE_KEY, self._automove)
-            self._am_next = 0
-            self.status = "Moves when SD is in" if self._automove else "Auto move off"
-        settings.save()
+            self._say("Saved" if self.name_live() else "Saved. Restart the badge to use it", "OK")
 
-    def _ctoggle(self, i):
-        """Act on row i of the capture tile."""
-        if i < 2:
-            self._editing = True  # UP/DOWN now change the number; OK or RIGHT/F finishes
-            self.status = "UP/DOWN to change"
-        elif i == 2:
-            self._mask = not self._mask
-            settings.set(MASK_KEY, self._mask)
-            settings.save()
-            self.status = "Corners masked" if self._mask else "Full square"
-        else:
-            self.set_timelapse(not self._tl_on)
+    # What the web page asks for, and the settings use too.
 
     def set_timelapse(self, on):
         """Start or stop the time-lapse. Returns "" or why it didn't start."""
         if not on:
             if self._tl_on:
                 self._stop_timelapse()
-            self.status = "Timelapse stopped"
-        elif self._tl_on:
-            pass
-        elif self._target_name(self._cards()) == "flash":
-            self.status = "Needs an SD card"
-            return self.status
-        else:
+        elif not self._tl_on:
+            if self._target_name(self._cards()) == "flash":
+                return "Needs an SD card" if not self._cards() else "Set Save to to a card"
             self._tl_on, self._tl_count = True, 0
             self._tl_next = time.ticks_add(time.ticks_ms(), self._interval_s * 1000)
-            self.status = "First shot in %d s" % self._interval_s
         return ""
 
     def set_option(self, name, value):
@@ -1042,58 +1012,6 @@ class ScreenGrab(app.App):
         settings.save()
         return ""
 
-    def _nudge(self, step):
-        """Move the number being edited one rung up or down its ladder."""
-        ladder = DELAYS if self._cset == 0 else INTERVALS
-        cur = self._delay_s if self._cset == 0 else self._interval_s
-        i = min(range(len(ladder)), key=lambda k: abs(ladder[k] - cur))
-        value = ladder[max(0, min(len(ladder) - 1, i + step))]
-        if self._cset == 0:
-            self._delay_s = value
-            settings.set(DELAY_KEY, value)
-            self.status = "Grab after %s" % _fmt_secs(value) if value else "Grab at once"
-        else:
-            self._interval_s = value
-            settings.set(INTERVAL_KEY, value)
-            self.status = "Shot every %s" % _fmt_secs(value)
-
-    def _finish_edit(self):
-        self._editing = False
-        settings.save()
-        self.status = ""
-
-    def _update_settings(self, b, tap):
-        if tap == "R":  # the settings tile sits left of the capture tile
-            self._back()
-            return
-        step = b.pressed(BUTTON_TYPES["DOWN"]) - b.pressed(BUTTON_TYPES["UP"])
-        if step:
-            self._sset = (self._sset + step) % len(SETTINGS)
-            self.status = ""
-        if b.pressed(BUTTON_TYPES["CONFIRM"]):
-            self._toggle(self._sset)
-
-    def _update_capture(self, b, tap):
-        step = b.pressed(BUTTON_TYPES["DOWN"]) - b.pressed(BUTTON_TYPES["UP"])
-        confirm = b.pressed(BUTTON_TYPES["CONFIRM"])
-        if self._editing:
-            if step:
-                self._nudge(-step)  # UP raises the number, DOWN lowers it
-            if tap == "R" or confirm:
-                self._finish_edit()
-            return
-        if tap == "R":
-            self._back()
-            return
-        if tap == "L":
-            self._face, self.status = 4, ""
-            return
-        if step:
-            self._cset = (self._cset + step) % len(CAPTURE)
-            self.status = ""
-        if confirm:
-            self._ctoggle(self._cset)
-
     def _quit(self):
         """Stop listening for the combo and close the app."""
         self._name_close()
@@ -1106,29 +1024,36 @@ class ScreenGrab(app.App):
                 main.terminate()
         self.terminate()
 
-    def _activate(self):
-        self._cnt = self._counts()
-        if not self._enabled(self._sel):
-            self.status = "SD not mounted" if self._sel == 0 and self._sd_dir() is None else "No flash shots"
-            return
-        if self._sel == 0:
-            self._queue = self._shots(self._flash_dir())
-            self._moved = 0
-            self.status = "Moving..."
-        elif not self._confirm:
-            self._confirm = True
-            self.status = "CONFIRM to delete"
-        else:
-            self._confirm = False
-            n = 0
-            for f in self._shots(self._flash_dir()):
-                os.remove(INTERNAL_DIR + "/" + f)
-                n += 1
-            self.status = "Deleted %d" % n
+    # --- shots --------------------------------------------------------------
+
+    def _scan_storages(self):
+        cards = self._cards()
+        self._tname = self._target_name(cards)
+        self._stor = [(name, d, len(self._shots(d)), self._free_cached(name)) for name, d in self._storages()]
+        self._ssel = min(self._ssel, len(self._stor) - 1)
+
+    def _open_cards(self):
+        self._go("cards")
+        self._scan_storages()
+        self._ssel = next((i for i, st in enumerate(self._stor) if st[0] == self._tname), 0)
+        self.inputs.flush()
+
+    def _extras(self):
+        """What can be done with all the shots on the badge: lines above them in the list."""
+        if not self._files or not self._stor or self._stor[self._ssel][0] != "flash":
+            return ()
+        return (("Move all to a card",) if len(self._stor) > 1 else ()) + ("Delete all",)
+
+    def _open_files(self):
+        self._files = self._shots(self._stor[self._ssel][1])[::-1]  # newest first
+        self._fsel = 0
+        self._go("files")
+        self._lrow = len(self._extras())
 
     def _show(self):
         """A new shot is about to be drawn in the viewer."""
         gc.collect()  # ctx.image() needs ~500 KB to decode, so start with a clean heap
+        self._page = "view"
         self._vcheck, self._vdrawn = True, False
         self._ui_ms = VIEW_UI_MS
 
@@ -1137,112 +1062,14 @@ class ScreenGrab(app.App):
         heap). Look at the screen once the shot has been drawn."""
         self._vcheck = False
         fb = display.get_framebuffer()
-        # Rows 20-150 only: the overlay text along the bottom is lit anyway.
+        # Rows 20-150 only: the strip along the bottom is lit anyway.
         if not any(fb[i] or fb[i + 1] for i in range(20 * W * 2, 150 * W * 2, 97)):
-            self.status = "Blank or low memory"
-            self._ui_ms = VIEW_UI_MS
-
-    def _view_step(self, step):
-        self._fsel = (self._fsel + step) % len(self._files)
-        self.status = ""
-        self._show()
-
-    def _scan_storages(self):
-        cards = self._cards()
-        self._tname = self._target_name(cards)
-        self._stor = []
-        for name, d in self._storages():
-            root = "/" if name == "flash" else "/" + name
-            self._stor.append((name, d, len(self._shots(d)), self._free(root)))
-        self._ssel = min(self._ssel, len(self._stor) - 1)
-
-    def _open_tile(self):
-        self._face, self._lvl, self.status = 1, 0, ""
-        self._scan_storages()
-        self._ssel = next((i for i, st in enumerate(self._stor) if st[0] == self._tname), 0)
-
-    def _back(self):
-        if self._face == 3 and self._editing:
-            self._finish_edit()
-            return
-        if self._face == 4 and self._editing:
-            self._editing = False
-            settings.save()
-            self.status = ""
-            return
-        if self._face == 5:  # viewer: F closes the menu, then leaves the viewer
-            if self._menu:
-                self._menu, self._mconfirm, self.status = False, False, ""
-                self._ui_ms = VIEW_UI_MS
-            else:
-                self._close_view()
-            return
-        self.status = ""
-        if self._face == 2:  # settings -> web
-            self._face = 4
-        elif self._face == 4:  # web -> capture
-            self._face = 3
-        elif self._face == 1 and self._lvl == 1:
-            self._lvl = 0
-            self._scan_storages()
-        else:
-            self._face = 0
-            self._cnt_ms = 0
-            b = self.button_states
-            if b.get(BUTTON_TYPES["LEFT"]) or b.get(BUTTON_TYPES["RIGHT"]):
-                # The button that brought us back is still down: its release
-                # must not count as navigation on the main screen.
-                self._nav_dir, self._nav_spoiled = "X", True
-
-    def _update_tile(self, b, tap):
-        down = b.pressed(BUTTON_TYPES["DOWN"]) - b.pressed(BUTTON_TYPES["UP"])
-        right = tap == "R"
-        if tap == "L":
-            self._back()
-            return
-        confirm = b.pressed(BUTTON_TYPES["CONFIRM"])
-        if self._lvl == 0:
-            self._ssel = (self._ssel + down) % len(self._stor)
-            if down:
-                self.status = ""
-            name, d, n, free = self._stor[self._ssel]
-            if confirm:
-                self._card_pref = name
-                settings.set(CARD_KEY, name)
-                settings.save()
-                self._tname = name
-                self.status = "Saving to " + name
-            elif right:
-                if n == 0:
-                    self.status = "No shots here"
-                else:
-                    self._files = self._shots(d)[::-1]  # newest first
-                    self._fsel, self._lvl, self.status = 0, 1, ""
-            return
-        # level 1: the shots on one storage. Nothing here changes a file: OK
-        # (or RIGHT, "go in") opens the viewer, where the options menu is.
-        if down:
-            self._fsel = (self._fsel + down) % max(1, len(self._files))
-            self.status = ""
-            return
-        if not self._files:
-            self.status = "No shots"
-            return
-        if confirm or right:
-            self._open_view()
-
-    # --- viewer ---------------------------------------------------------------
-
-    def _open_view(self):
-        self._face, self.status = 5, ""
-        self._menu, self._mconfirm = False, False
-        self._show()
+            self._say("Can't show it: blank, or not enough memory", "WARN")
 
     def _close_view(self):
-        """F in the viewer: back to the shot list, on the shot last viewed."""
-        self._face, self._lvl = 1, 1
-        self._menu, self._mconfirm = False, False
-        self.status = ""
+        """Back to the list, on the shot last viewed."""
+        self._go("files")
+        self._lrow = self._fsel + len(self._extras())
 
     def _dest(self):
         """Where Move sends the shot: the save target if that's another
@@ -1254,358 +1081,514 @@ class ScreenGrab(app.App):
         return next((st for st in others if st[0] == self._tname), others[0])
 
     def _menu_items(self):
-        """The options menu: (action, label). Back first, so OK, OK is harmless."""
-        items = [("back", "Back to viewer")]
+        """(action, label). Back first, so C, C is harmless."""
+        items = [("back", "Back")]
         dest = self._dest()
         if dest:
-            items.append(("move", "Move to " + dest[0]))
+            items.append(("move", "Move to " + self._title(dest[0])))
         items.append(("delete", "Delete"))
         return items
 
-    def _update_view(self, b, tap):
-        if self._vcheck and self._vdrawn:
-            self._check_view()
-        if not self._files:
-            self._close_view()
-            return
-        confirm = b.pressed(BUTTON_TYPES["CONFIRM"])
-        if not self._menu:
-            # LEFT/RIGHT flip through the shots; OK opens the options menu.
-            if tap == "L":
-                self._view_step(-1)
-            elif tap == "R":
-                self._view_step(1)
-            elif confirm:
-                self._menu, self._msel, self._mconfirm, self.status = True, 0, False, ""
-            return
-        items = self._menu_items()
-        down = b.pressed(BUTTON_TYPES["DOWN"]) - b.pressed(BUTTON_TYPES["UP"])
-        if down:
-            self._msel = (self._msel + down) % len(items)
-            self._mconfirm, self.status = False, ""
-            return
-        if not confirm:
-            return  # LEFT/RIGHT do nothing while the menu is open
-        self._msel = min(self._msel, len(items) - 1)
-        action = items[self._msel][0]
-        if action == "back":
-            self._menu, self.status = False, ""
-            self._ui_ms = VIEW_UI_MS
-            return
-        if not self._mconfirm:  # Move and Delete need a second OK
-            self._mconfirm = True
-            self.status = "OK again to " + action
-            return
-        d = self._stor[self._ssel][1]
-        f = self._files[self._fsel]
-        if action == "delete":
-            os.remove(d + "/" + f)
-            self.status = "Deleted"
-        else:
-            dest = self._dest()
-            self._move_file(d, f, dest[1])
-            self.status = "Moved to " + dest[0]
+    def _removed(self):
+        """The shown shot was deleted or moved: show the next one."""
         self._files.pop(self._fsel)
-        self._menu, self._mconfirm = False, False
-        self._after_removal()
-
-    def _after_removal(self):
-        """A shot was deleted or moved away: keep the selection in range."""
-        self._ui_ms = VIEW_UI_MS
-        if not self._files:
-            if self._face == 5:
-                self._close_view()
-                self.status = "No shots left"
-            return
-        self._fsel = min(self._fsel, len(self._files) - 1)
-        if self._face == 5:
+        self._fsel = min(self._fsel, max(0, len(self._files) - 1))
+        if self._files:
             self._show()
+        else:
+            self._close_view()
 
-    def _lr_tap(self, b):
-        """Returns "L" or "R" when LEFT or RIGHT is released on its own. Tiles
-        act on that rather than on the press, because LEFT+RIGHT together is
-        the grab combo: a release only counts if the other was never held too."""
-        left = b.get(BUTTON_TYPES["LEFT"])
-        right = b.get(BUTTON_TYPES["RIGHT"])
-        if left and right:
-            self._nav_spoiled = True
-        if left or right:
-            if self._nav_dir is None:
-                self._nav_dir = "L" if left else "R"
-            return None
-        direction, spoiled = self._nav_dir, self._nav_spoiled
-        self._nav_dir, self._nav_spoiled = None, False
-        return None if spoiled or direction not in ("L", "R") else direction
+    def _forget_file(self, d, name):
+        """Keep the pages straight when the web page deletes or moves a shot."""
+        self._cnt_ms = 0
+        if self._page not in ("files", "view", "menu", "ask") or self._stor[self._ssel][1] != d or name not in self._files:
+            return
+        i = self._files.index(name)
+        if self._page == "ask" and self._asking == "all":
+            self._files.remove(name)
+            if not self._files:
+                self._close_view()
+        elif self._page == "files":
+            extras = len(self._extras())
+            self._files.remove(name)
+            if i + extras < self._lrow:
+                self._lrow -= 1
+            self._lrow = max(0, min(self._lrow, len(self._files) + len(self._extras()) - 1))
+        elif i == self._fsel:
+            self._removed()
+        else:
+            self._files.remove(name)
+            self._fsel -= i < self._fsel
 
-    async def _on_foreground(self, _):
-        """Back in front: the screen holds another app's last frame, so draw again."""
-        self._last_sig = None
+    def _ask(self, what):
+        """Before deleting: "one" shot, or "all" on the badge."""
+        self._go("ask")
+        self._asking, self._sure = what, False
+
+    def _delete(self):
+        d = self._stor[self._ssel][1]
+        if self._asking == "one":
+            os.remove(d + "/" + self._files[self._fsel])
+            self._removed()
+            self._say("Deleted", "OK")
+        else:
+            shots = self._shots(d)
+            for f in shots:
+                os.remove(d + "/" + f)
+            self._files = []
+            self._close_view()
+            self._say("Deleted %d" % len(shots), "OK")
+        self.inputs.flush()
+
+    # --- buttons --------------------------------------------------------------
+
+    def _back(self):
+        page = self._page
+        if page == "main":
+            if self._closes():
+                self._quit()
+            else:
+                if self._web:
+                    eventbus.emit(ShowNotificationEvent(message="Screengrab webserver running"))
+                self.minimise()
+        elif page == "files":
+            self._go("cards")
+            self._scan_storages()
+        elif page == "view":
+            self._close_view()
+        elif page == "menu" or page == "ask" and self._asking == "one":
+            self._go("view")
+            self._show()
+        elif page == "ask":
+            self._close_view()
+        elif page == "connect":
+            self._go("web")
+        elif page == "signin" and self._web_ap:
+            self._go("join")
+        elif page in ("join", "signin"):
+            self._go("connect")
+        else:
+            self._go("main")
+            self._cnt_ms = 0
+
+    def _key(self, key):
+        page = self._page
+        step = (key == "DOWN") - (key == "UP")
+        turn = (key == "RIGHT") - (key == "LEFT")
+        choose = key == "CONFIRM"
+        if key == "CANCEL":
+            self._back()
+        elif page == "main":
+            self._sel = (self._sel + step) % len(MENU)
+            if choose:
+                (self._open_cards, self._open_lapse, self._open_web, self._open_settings)[self._sel]()
+        elif page in ("settings", "lapse", "web"):
+            rows = self._rows()
+            row = rows[self._row]
+            if step:
+                self._row = (self._row + step) % len(rows)
+            elif row == "Name":
+                if choose:
+                    self._change(row, 1)
+            elif turn:
+                self._change(row, turn)
+            elif choose:
+                self._main_thing(row)
+        elif page == "cards":
+            self._ssel = (self._ssel + step) % len(self._stor)
+            name = self._stor[self._ssel][0]
+            if choose:
+                self._open_files()
+            elif key == "RIGHT":
+                if self.set_option("save_to", name):
+                    self._say("That card has gone", "BAD")
+                    self._scan_storages()
+        elif page == "files":
+            extras = self._extras()
+            if not self._files:
+                return
+            self._lrow = (self._lrow + step) % (len(extras) + len(self._files))
+            if choose and self._lrow >= len(extras):
+                self._go("view")
+                self._fsel = self._lrow - len(extras)
+                self._show()
+            elif choose and extras[self._lrow] == "Delete all":
+                self._ask("all")
+            elif choose:
+                self._queue = self._files[::-1]  # oldest first, so they keep their order
+                self._moved, self._moving = 0, len(self._queue)
+        elif page == "view":
+            if turn:  # the newest is first: right is older, as down is in the list
+                self._fsel = (self._fsel + turn) % len(self._files)
+                self.status = ""
+                self._show()
+            elif choose:
+                self._go("menu")
+                self._msel = 0
+            else:
+                self._ui_ms = VIEW_UI_MS
+        elif page == "menu":
+            items = self._menu_items()
+            self._msel = (min(self._msel, len(items) - 1) + step) % len(items)
+            if choose:
+                action = items[self._msel][0]
+                if action == "delete":
+                    self._ask("one")
+                elif action == "back":
+                    self._back()
+                else:
+                    dest = self._dest()
+                    self._move_file(self._stor[self._ssel][1], self._files[self._fsel], dest[1])
+                    self._removed()
+                    self._say("Moved to " + self._title(dest[0]), "OK")
+                    self.inputs.flush()
+        elif page == "ask":
+            if step:
+                self._sure = not self._sure
+            elif choose and self._sure:
+                self._delete()
+            elif choose:
+                self._back()
+        elif choose:  # the address, then its QR codes
+            self._go("join" if page == "connect" and self._web_ap else "signin")
+            if self._page == "signin" and self._web.pin:  # a fresh one-time code each time
+                self._web.new_qr_token()
+                self._qr_signins = self._web.signins
+
+    def _main_thing(self, row):
+        """C on a page of settings: start or stop what the page is for, or change the line."""
+        if self._page == "settings":
+            self._change(row, 1)
+        elif self._page == "lapse":
+            why = self.set_timelapse(not self._tl_on)
+            if why:
+                self._say(why, "WARN")
+        elif self._web:
+            self.web_stop()
+            self._say("Web page is off")
+        elif self._web_begin():
+            self._go("connect")
+
+    def _open_lapse(self):
+        self._go("lapse")
+        self._row = 0
+
+    def _open_web(self):
+        self._go("connect" if self._web else "web")
+        self._row = 0
+
+    def _open_settings(self):
+        self._go("settings")
+        self._row = 0
+
+    def _move_next(self):
+        """One file each time, which keeps the screen alive."""
+        try:
+            self._move_one()
+            if self._queue:
+                return
+            self._say("Moved %d to %s" % (self._moved, self._title(self._sd_dir().split("/")[1])), "OK")
+        except Exception as e:
+            print("Screengrab:", e)
+            self._queue = []
+            self._say("Stopped. %s" % _why(e), "BAD")
+        said, colour = self.status, self._colour
+        self._scan_storages()
+        self._open_files()
+        self._say(said, colour)
+        self.inputs.flush()
 
     def _sig(self):
         """What the current screen depends on: if this hasn't changed, there is
         nothing to redraw, and a redraw costs the whole badge ~90 ms."""
-        web = self._web
-        return (
-            self._face, self._lvl, self._sel, self._ssel, self._sset, self._cset, self._wset, self._wview, self._web_words, self._fsel,
-            self.status, self._cnt, self._tname, self._tl_on, self._tl_count, self._failed, self._editing,
-            self._ui_ms > 0, web is not None, web and (web.idle_left(), web.requests),
-            self._web_err, web and (web.qr_valid(), web.signins), self._name, self._delay_s, self._interval_s, self._mask, self._autostart, self._cancel_quits,
-            self._card_pref, self._automove, self._web_pin_on, self._web_net, self._web_idle, bool(self._queue),
-            len(self._files), self._stor and self._stor[self._ssel][2:] or None,
-            self._menu, self._msel, self._mconfirm,
-        )
+        web, page = self._web, self._page
+        sig = (page, self.status, look.which(), self.inputs.keyboard, len(self._queue), web is not None)
+        if page == "main":
+            return sig + (self._sel, self._tname, self._tl_on, self._tl_count, self._failed, self._cancel_quits)
+        if page in ("settings", "lapse", "web"):
+            return sig + (self._row, self._tl_on, self._tl_count) + tuple(self._value(r) for r in self._rows())
+        if page in ("cards", "files"):
+            return sig + (self._ssel, self._lrow, len(self._files), self._tname, tuple(st[2:] for st in self._stor))
+        if page in ("view", "menu", "ask"):
+            return sig + (self._fsel, len(self._files), self._ui_ms > 0, self._msel, self._sure)
+        return sig + (web and (_minutes(web.idle_left()), web.qr_valid(), web.signins),)
 
     def update(self, delta):
+        keys = self.inputs.keys(delta)
         if self._unsupported:
             if not self._warned:
                 self._warned = True
-                eventbus.emit(ShowNotificationEvent(message="Screengrab: no display.get_framebuffer"))
+                eventbus.emit(ShowNotificationEvent(message="Screengrab needs other firmware"))
+            if "CANCEL" in keys:
+                self.minimise()
             return
-        if self._tdlg is not None:
-            self._update(delta)
-            return  # redraw every frame while the dialog is open
-        if self._update(delta) is False:
-            return False
+        if self._tdlg is not None:  # the text dialog is handling every key: only keep redrawing it
+            self.inputs.flush()
+            return
+        try:
+            self._update(delta, keys)
+        except Exception as e:
+            print("Screengrab:", e)
+            self._say(_why(e), "BAD")
         sig = self._sig()
         if sig == self._last_sig:
             return False
         self._last_sig = sig
 
-    def _update(self, delta):
-        b = self.button_states
-        if self._tdlg is not None:  # the text dialog is handling every key; keep out of its way (and keep redrawing it)
-            b.clear()
-            return
-        tap = self._lr_tap(b)
-        if b.get(BUTTON_TYPES["CANCEL"]):
-            b.clear()
-            if self._face:
-                self._back()
-            elif self._cancel_quits:
-                self._quit()
-            else:
-                self.minimise()
-            return
-        if self._face:
-            self._ui_ms = max(0, self._ui_ms - delta)
-            try:
-                if self._face == 1:
-                    self._update_tile(b, tap)
-                elif self._face == 5:
-                    self._update_view(b, tap)
-                elif self._face == 2:
-                    self._update_settings(b, tap)
-                elif self._face == 4:
-                    self._update_web(b, tap)
-                else:
-                    self._update_capture(b, tap)
-            except Exception as e:
-                self.status = "Error: %s" % e
-            return
-        self._cnt_ms -= delta
-        if self._cnt_ms <= 0 or self._queue:
-            self._cnt = self._counts()
-            self._tname = self._target_name(self._cards())
-            self._cnt_ms = 1000
-        if self._queue:  # one file per tick keeps the screen alive
-            try:
-                self._move_one()
-                if not self._queue:
-                    self.status = "Moved %d to SD" % self._moved
-            except Exception as e:
+    def _update(self, delta, keys):
+        keys = self._taps(keys)
+        if self.status and time.ticks_diff(time.ticks_ms(), self._said_at) > SAY_MS:
+            self.status = ""
+        if self._page in ("connect", "join", "signin") and not self._web:  # it switched itself off
+            self._go("web")
+            self._row = 0
+        if self._queue:
+            if "CANCEL" in keys:
                 self._queue = []
-                self.status = "Move: %s" % e
+                self._scan_storages()
+                self._open_files()
+                self._say("Stopped. Moved %d" % self._moved)
+            else:
+                self._move_next()
             return
-        if b.pressed(BUTTON_TYPES["UP"]):
-            self._sel = (self._sel - 1) % len(MENU)
-            self._confirm = False
-            self.status = ""
-        if b.pressed(BUTTON_TYPES["DOWN"]):
-            self._sel = (self._sel + 1) % len(MENU)
-            self._confirm = False
-            self.status = ""
-        if tap == "R":
-            try:
-                self._open_tile()
-            except Exception as e:
-                self.status = "Error: %s" % e
+        if self._page == "main":
+            self._cnt_ms -= delta
+            if self._cnt_ms <= 0:
+                self._tname = self._target_name(self._cards())
+                self._cnt_ms = 1000
+        elif self._page == "view":
+            self._ui_ms = max(0, self._ui_ms - delta)
+            if self._vcheck and self._vdrawn:
+                self._check_view()
+        for key in keys:
+            page = self._page
+            self._key(key)
+            if self._page != page or self._tdlg or self._queue:
+                break  # what else was pressed was meant for the page before
+
+    # --- drawing --------------------------------------------------------------
+
+    def draw(self, ctx):
+        ctx.save()
+        look.clear(ctx)
+        if self._unsupported:
+            look.title(ctx, "Screengrab")
+            look.text(ctx, "Needs other firmware", -32, "WARN")
+            for i, row in enumerate(("This badge's firmware", "can't take screenshots.", "The README says what", "to install.")):
+                look.text(ctx, row, -2 + 20 * i, size=look.tiny())
+            look.hint(ctx, self.inputs.hint(F="close"))
+        elif self._queue:
+            look.title(ctx, "Moving")
+            look.text(ctx, "Shot %d of %d" % (self._moved + 1, self._moving), 0)
+            look.hint(ctx, self.inputs.hint(F="stop"))
+        else:
+            page = self._page
+            if page in ("connect", "join", "signin") and not self._web:  # it went off since the update
+                page = "web"
+            getattr(self, "_draw_" + page)(ctx)
+            if self.status:
+                look.message(ctx, self.status, self._colour)
+        ctx.restore()
+        self.draw_overlays(ctx)
+
+    def _draw_main(self, ctx):
+        look.title(ctx, "Screengrab")
+        if self._tl_on:
+            state, colour, what = "rec", "BAD", "Time-lapse: " + _count(self._tl_count)
+        elif self._failed:
+            state, colour, what = "failed", "BAD", "Last shot not saved"
+        elif self._tname == "flash":
+            state, colour, what = "flash", "WARN", "Saving to the badge"
+        else:
+            state, colour, what = "sd", "OK", "Saving to " + self._title(self._tname)
+        _draw_icon(ctx, 0, -68, 13, state, look.colour(colour))
+        look.text(ctx, what, -45, colour, look.tiny())
+        for i, name in enumerate(MENU):
+            on = i == 1 and self._tl_on or i == 2 and self._web
+            look.line(ctx, name + (": on" if on else ""), -15 + 25 * i, i == self._sel)
+        look.hint(ctx, "%s  %s" % ("Left + Right: shot" if self.inputs.keyboard else "E + B: take a shot",
+                                               self.inputs.hint(F="close" if self._closes() else "hide")))
+
+    def _arrows(self, ctx, up, down):
+        """There is more above, or below."""
+        ctx.rgb(*look.colour("MUTED"))
+        for show, y, d in ((up, -79, -1), (down, 68, 1)):
+            if show:
+                ctx.begin_path()
+                ctx.move_to(-6, y - 3 * d).line_to(6, y - 3 * d).line_to(0, y + 3 * d).close_path().fill()
+
+    def _draw_pairs(self, ctx, rows, ys=ROW_Y):
+        """Lines with a name on the left and its value on the right."""
+        top = max(0, min(self._row - 2, len(rows) - len(ys) + 1)) if len(rows) > len(ys) else 0
+        for i, y in enumerate(ys):
+            if top + i >= len(rows):
+                break
+            name = rows[top + i]
+            picked = top + i == self._row
+            half = min(109, look.width(y, 26) / 2)
+            if picked:
+                ctx.rgb(*look.colour("DIM")).rectangle(-half, y - 13, 2 * half, 26).fill()
+            edge = half - 6
+            ctx.font_size = look.SMALL
+            ctx.text_baseline = ctx.MIDDLE
+            ctx.text_align = ctx.LEFT
+            ctx.rgb(*look.colour("ACCENT" if picked else "TEXT")).move_to(-edge, y).text(name)
+            room = 2 * edge - ctx.text_width(name) - 6
+            value = self._value(name)
+            if picked and name != "Name":
+                wide = "< %s >" % value
+                value = wide if ctx.text_width(wide) <= room else "<%s>" % look.fit(ctx, value, room - ctx.text_width("<>"))
+            else:
+                value = look.fit(ctx, value, room)
+            if not picked:
+                ctx.rgb(*look.colour("MUTED"))
+            ctx.move_to(edge - ctx.text_width(value), y).text(value)
+        self._arrows(ctx, top > 0, top + len(ys) < len(rows))
+
+    def _draw_settings(self, ctx):
+        look.title(ctx, "Settings")
+        self._draw_pairs(ctx, SETTINGS)
+        change = "Arrows: change  " if self.inputs.keyboard else "E, B: change  "
+        look.hint(ctx, change + self.inputs.hint(F="back"))
+
+    def _draw_lapse(self, ctx):
+        look.title(ctx, "Time-lapse")
+        if self._tl_on:
+            _draw_icon(ctx, 0, -42, 24, "rec", look.colour("BAD"))
+            look.text(ctx, "Running", 2, "BAD", look.BIG)
+            look.text(ctx, "%s, one every %s" % (_count(self._tl_count), _fmt_secs(self._interval_s)), 32)
+        else:
+            self._draw_pairs(ctx, LAPSE, (-30, 0))
+            look.text(ctx, "Carries on in other apps", 38, "MUTED", look.tiny())
+        look.hint(ctx, self.inputs.hint(C="stop" if self._tl_on else "start", F="back"))
+
+    def _draw_cards(self, ctx):
+        look.title(ctx, "Select card")
+        top = max(0, min(self._ssel - 1, len(self._stor) - 3))
+        for k, (name, _, n, free) in enumerate(self._stor[top:top + 3]):
+            y, picked = -58 + 46 * k, top + k == self._ssel
+            about = ["In use"] if name == self._tname else []
+            if free is not None and free < (LOW_BADGE if name == "flash" else LOW_CARD):
+                about.append(_fmt_bytes(free) + " left")
+            if len(about) < 2:
+                about.insert(0, _count(n))
+            if len(about) == 2 and about[1] == "In use":
+                about[1] = "in use"
+            if picked:
+                half = min(98, look.width(y + 9 if y > -30 else y - 4, 34) / 2)
+                ctx.rgb(*look.colour("DIM")).rectangle(-half, y - 13, 2 * half, 45).fill()
+            look.text(ctx, self._title(name), y, "ACCENT" if picked else "TEXT")
+            look.text(ctx, ", ".join(about), y + 20, ("ACCENT" if look.which() == 1 else "TEXT") if picked else "MUTED", look.tiny())
+        self._arrows(ctx, top > 0, top + 3 < len(self._stor))
+        opens, selects = self.inputs.hint(C="open"), self.inputs.hint(B="select")
+        # "Right: select" only fits on the upper row, which is wider.
+        look.hint(ctx, selects + "  " + opens if self.inputs.keyboard else opens + "  " + selects)
+
+    def _draw_files(self, ctx):
+        look.title(ctx, self._title(self._stor[self._ssel][0]))
+        if not self._files:
+            look.text(ctx, "No shots here", -12)
+            look.text(ctx, "Left + Right takes one" if self.inputs.keyboard else "E + B takes one", 14, "MUTED", look.tiny())
+            look.hint(ctx, self.inputs.hint(F="back"))
             return
-        if tap == "L":
-            self._face, self._cset, self.status = 3, 0, ""
-            return
-        if b.pressed(BUTTON_TYPES["CONFIRM"]):
-            try:
-                self._activate()
-            except Exception as e:
-                self.status = "Error: %s" % e
-            self._cnt_ms = 0
+        extras = self._extras()
+        rows = len(extras) + len(self._files)
+        top = max(0, min(self._lrow - 2, rows - len(ROW_Y)))
+        for k, y in enumerate(ROW_Y):
+            i = top + k
+            if i < rows:
+                look.line(ctx, extras[i] if i < len(extras) else _short(self._files[i - len(extras)]), y, i == self._lrow)
+        self._arrows(ctx, top > 0, top + len(ROW_Y) < rows)
+        look.hint(ctx, self.inputs.hint(C="select" if self._lrow < len(extras) else "view", F="back"))
+
+    def _shot(self, ctx):
+        ctx.image(self._stor[self._ssel][1] + "/" + self._files[self._fsel], -120, -120, 240, 240)
+        self._vdrawn = True
 
     def _draw_view(self, ctx):
-        ctx.rgb(0, 0, 0).rectangle(-120, -120, 240, 240).fill()
-        if self._files:
-            ctx.image(self._stor[self._ssel][1] + "/" + self._files[self._fsel], -120, -120, 240, 240)
-            self._vdrawn = True
-        where = "%s  (%d/%d)" % (_short(self._files[self._fsel]), self._fsel + 1, len(self._files)) if self._files else ""
-        if self._menu:
-            # The options menu, over a darkened shot.
-            ctx.rgba(0, 0, 0, 0.8).rectangle(-120, -120, 240, 240).fill()
-            ctx.font_size = 13
-            ctx.rgb(0.6, 0.65, 0.8).move_to(0, -62).text("Options")
-            ctx.rgb(0.9, 0.92, 1.0).move_to(0, -44).text(where)
-            ctx.font_size = 15
-            items = self._menu_items()
-            for i in range(len(items)):
-                y = -16 + 26 * i
-                sel = i == self._msel
-                if sel:
-                    ctx.rgb(*(ICON_RED if self._mconfirm else (1.0, 0.55, 0.0))).rectangle(-80, y - 11, 160, 22).fill()
-                ctx.rgb(0.0, 0.0, 0.0) if sel else ctx.rgb(0.9, 0.92, 1.0)
-                ctx.move_to(0, y).text(items[i][1])
-            ctx.font_size = 12
-            if self.status:
-                ctx.rgb(1.0, 0.8, 0.3).move_to(0, 62).text(self.status[:22])
-            ctx.rgb(0.6, 0.65, 0.8).move_to(0, 80).text("OK: choose   F: close")
-            return
+        self._shot(ctx)
         if self._ui_ms > 0:
-            ctx.rgba(0, 0, 0, 0.65).rectangle(-120, 40, 240, 80).fill()
-            ctx.font_size = 13
-            if self.status:
-                ctx.rgb(1.0, 0.8, 0.3).move_to(0, 52).text(self.status[:20])
-            else:
-                ctx.rgb(0.9, 0.92, 1.0).move_to(0, 52).text(where)
-            ctx.font_size = 11
-            ctx.rgb(0.6, 0.65, 0.8).move_to(0, 69).text("L/R: prev/next   OK: options")
-            ctx.move_to(0, 84).text("F: back to list")
+            ctx.rgba(0, 0, 0, 0.72).rectangle(-120, 42, 240, 78).fill()
+            look.text(ctx, _short(self._files[self._fsel]), 57)
+            does = "move, delete" if self._dest() else "delete"
+            if self.inputs.keyboard and look.which() == 1:  # "Enter: move, delete" is too wide in large text
+                does = "more"
+            look.hint(ctx, self.inputs.hint(C=does, F="back"))
 
-    def _draw_tile(self, ctx):
-        ctx.font_size = 17
-        ctx.rgb(0.8, 0.85, 1.0)
-        if self._lvl == 0:
-            ctx.move_to(0, -82).text("Storage")
-            ctx.font_size = 11
-            for k in range(3):  # three storages visible at a time
-                i = k + max(0, min(self._ssel - 2, len(self._stor) - 3))
-                if i >= len(self._stor):
-                    break
-                name, d, n, free = self._stor[i]
-                y = -40 + 30 * k
-                sel = i == self._ssel
-                if sel:
-                    ctx.rgb(1.0, 0.55, 0.0).rectangle(-78, y - 13, 156, 26).fill()
-                ctx.rgb(0.0, 0.0, 0.0) if sel else ctx.rgb(0.9, 0.92, 1.0)
-                if name == self._tname:  # where new shots go
-                    ctx.begin_path()
-                    ctx.arc(-66, y, 3.5, 0, 2 * math.pi, False)
-                    ctx.fill()
-                ctx.font_size = 14
-                ctx.move_to(0, y - 5).text(name)
-                ctx.font_size = 11
-                ctx.move_to(0, y + 8).text("%d shots, %s free" % (n, _fmt_bytes(free)))
-            hint = "OK: save here   R: files"
-        else:
-            name, d, n, free = self._stor[self._ssel]
-            ctx.move_to(0, -82).text(name)
-            ctx.font_size = 12
-            ctx.rgb(0.4, 0.85, 0.5).move_to(0, -63).text("%d shots" % len(self._files))
-            ctx.font_size = 13
-            top = max(0, min(self._fsel - 2, len(self._files) - 5))
-            for k in range(5):
-                i = top + k
-                if i >= len(self._files):
-                    break
-                y = -42 + 20 * k
-                sel = i == self._fsel
-                if sel:
-                    ctx.rgb(1.0, 0.55, 0.0).rectangle(-76, y - 9, 152, 18).fill()
-                ctx.rgb(0.0, 0.0, 0.0) if sel else ctx.rgb(0.9, 0.92, 1.0)
-                ctx.move_to(0, y).text(_short(self._files[i]))
-            hint = "OK: view   F: back"
-        ctx.font_size = 12
-        if self.status:
-            ctx.rgb(1.0, 0.8, 0.3).move_to(0, 58).text(self.status[:20])
-        ctx.rgb(0.6, 0.65, 0.8).move_to(0, 80).text(hint)
-        _chevron(ctx, -96, -1)
+    def _draw_menu(self, ctx):
+        self._shot(ctx)
+        ctx.rgba(0, 0, 0, 0.8).rectangle(-120, -120, 240, 240).fill()
+        look.title(ctx, _short(self._files[self._fsel]).split(" ")[0])
+        for i, (_, label) in enumerate(self._menu_items()):
+            look.line(ctx, label, -28 + 30 * i, i == self._msel)
+        look.hint(ctx, self.inputs.hint(C="select", F="back"))
 
-    def _draw_rows(self, ctx, title, labels, selected, hint):
-        ctx.font_size = 17
-        ctx.rgb(0.8, 0.85, 1.0).move_to(0, -82).text(title)
-        ctx.font_size = 14
-        for i in range(len(labels)):
-            y = -34 + 26 * i
-            sel = i == selected
-            if sel:
-                ctx.rgb(1.0, 0.55, 0.0).rectangle(-80, y - 11, 160, 22).fill()
-            ctx.rgb(0.0, 0.0, 0.0) if sel else ctx.rgb(0.9, 0.92, 1.0)
-            ctx.move_to(0, y).text(labels[i])
-        ctx.font_size = 12
-        if self.status:
-            ctx.rgb(1.0, 0.8, 0.3).move_to(0, 66).text(self.status[:20])
-        ctx.rgb(0.6, 0.65, 0.8).move_to(0, 82).text(hint)
+    def _draw_ask(self, ctx):
+        one = self._asking == "one"
+        look.title(ctx, "Delete shot" if one else "Delete all")
+        look.text(ctx, _short(self._files[self._fsel]) if one else _count(len(self._files)) + " on the badge", -45)
+        look.text(ctx, "This can't be undone", -20, "WARN", look.tiny())
+        look.line(ctx, "Keep", 18, not self._sure)
+        look.line(ctx, "Delete", 48, self._sure)
+        look.hint(ctx, self.inputs.hint(C="select", F="back"))
 
-    def _draw_card(self, ctx):
+    def _draw_web(self, ctx):
+        look.title(ctx, "Web page: on" if self._web else "Web page")
+        self._draw_pairs(ctx, WEBROWS)
+        look.hint(ctx, self.inputs.hint(C="change" if WEBROWS[self._row] == "Name" else "stop" if self._web else "start", F="back"))
+
+    def _draw_connect(self, ctx):
         """Everything needed to connect, big enough to read across a table."""
-        web = self._web
-        dim, white, amber, green = (0.55, 0.6, 0.78), (0.97, 0.97, 1.0), (1.0, 0.82, 0.25), ICON_GREEN
-        ctx.font_size = 15
-        ctx.rgb(*dim).move_to(0, -88).text("Connect")
-
-        def line(text, y, size, colour):
-            ctx.font_size = size
-            ctx.rgb(*colour).move_to(0, y).text(text)
-
-        pin = ("PIN " + self._web_pin, white) if self._web_pin else ("No PIN - open!", ICON_RED)
+        tiny = look.tiny()
+        look.title(ctx, "Web page: on")
+        url = self.web_url().replace("http://", "")
+        pin = ("PIN " + self._web_pin, "TEXT") if self._web_pin else ("No PIN: open to all", "WARN")
         if self._web_ap:
             ssid, pw = self._web_ap
-            line("Join this Wi-Fi", -68, 11, dim)
-            line(ssid, -51, 19, white)
-            line("password", -34, 11, dim)
-            if "-" in pw:  # four words: two to a line, the hyphen at the break is part of it
-                parts = pw.split("-")
-                line("-".join(parts[:2]) + "-", -15, 22, amber)
-                line("-".join(parts[2:]), 8, 22, amber)
+            look.text(ctx, "Join this Wi-Fi", -71, "MUTED", tiny)
+            look.text(ctx, ssid, -52)
+            words = pw.split("-")
+            if len(words) == 4:  # two to a line, the hyphen at the break is part of it
+                look.text(ctx, "-".join(words[:2]) + "-", -28, "ACCENT" if look.which() != 1 else "OK", 21)
+                look.text(ctx, "-".join(words[2:]), -6, "ACCENT" if look.which() != 1 else "OK", 21)
             else:
-                line(pw, -9, 26, amber)
-            line("tap Sign in, or open:" if self._web_portal else "mobile data off, then open:", 28, 11, dim)
-            line(self.web_url().replace("http://", ""), 43, 17, green)
-            line(pin[0], 65, 19, pin[1])
+                look.text(ctx, pw, -18, "ACCENT" if look.which() != 1 else "OK", look.BIG)
+            look.text(ctx, "Tap Sign in, or open" if self._web_portal else "Mobile data off, open", 15, "MUTED", tiny)
+            look.text(ctx, url, 34, "OK")
+            look.text(ctx, pin[0], 57, pin[1])
         else:
-            line("Open in a browser", -68, 12, dim)
-            line(self.web_url().replace("http://", ""), -48, 21, green)
-            nm = self._name + ".local"
-            line("or " + (nm if self.name_live() else nm + " (after restart)"), -28, 12, (0.35, 0.7, 0.45))
-            line(pin[0], 14, 30 if self._web_pin else 18, pin[1])
-            left = web.idle_left()
+            look.text(ctx, "Open in a browser", -62, "MUTED", tiny)
+            look.text(ctx, url, -38, "OK", look.BIG)
+            name = self._name + ".local"
+            look.text(ctx, "or " + name if self.name_live() else "The name needs a restart", -12, "MUTED", tiny)
+            look.text(ctx, pin[0], 20, pin[1], look.BIG if self._web_pin else look.SMALL)
+            left = _minutes(self._web.idle_left())
             if left is not None:
-                line("off in %d:%02d" % (left // 60, left % 60), 52, 13, dim)
-            line("%d requests" % web.requests, 67, 11, dim)
-        line("OK: QR codes", 84, 11, dim)
+                look.text(ctx, "Turns off in %d min" % left, 50, "MUTED", tiny)
+        look.hint(ctx, self.inputs.hint(C="QR code", F="back"))
 
-    def _qr_matrix(self, text):
+    def _draw_join(self, ctx):
+        self._draw_qr(ctx, "Join the Wi-Fi", _wifi_qr(*self._web_ap))
+
+    def _draw_signin(self, ctx):
+        web = self._web
+        if web.pin and not web.qr_valid():
+            look.title(ctx, "Sign in")
+            done = web.signins > self._qr_signins
+            look.text(ctx, "Signed in" if done else "Code is too old", 0, "OK" if done else "WARN", look.BIG)
+            look.hint(ctx, self.inputs.hint(C="new code", F="back"))
+            return
+        # With no PIN there is nothing to sign in with: just the address.
+        self._draw_qr(ctx, "Sign in" if web.pin else "Open the page",
+                      "%s/q?t=%s" % (self.web_url(), web.qr_token) if web.pin else self.web_url())
+
+    def _draw_qr(self, ctx, title, text):
+        look.title(ctx, title)
         if not self._qr or self._qr[0] != text:
             from . import qr
 
-            size, modules = qr.best(text)
-            self._qr = (text, size, modules)
-        return self._qr[1], self._qr[2]
-
-    def _draw_qr_page(self, ctx, join):
-        web = self._web
-        ctx.font_size = 12
-        ctx.rgb(0.55, 0.6, 0.78).move_to(0, -92).text("1  Join the Wi-Fi" if join else ("2  Sign in" if self._web_ap else "Sign in"))
-        if join:
-            text = _wifi_qr(*self._web_ap)
-        elif web.pin:
-            if not web.qr_valid():
-                ctx.font_size = 22
-                ctx.rgb(*ICON_GREEN if web.signins > self._qr_signins else ICON_AMBER).move_to(0, -18).text(
-                    "Signed in" if web.signins > self._qr_signins else "Code expired")
-                ctx.font_size = 13
-                ctx.rgb(0.8, 0.85, 1.0).move_to(0, 14).text("OK: make another code")
-                return
-            text = "%s/q?t=%s" % (self.web_url(), web.qr_token)
-        else:
-            text = self.web_url()  # no PIN, so there is nothing to sign in with: just the address
-        size, modules = self._qr_matrix(text)
+            self._qr = (text,) + tuple(qr.best(text))
+        size, modules = self._qr[1:]
         m = max(3, min(7, 150 // size))  # as big as fits, with the code's corners inside the round glass
         side = size * m
         x0, y0 = -(side // 2), -(side // 2) + 3
@@ -1625,125 +1608,5 @@ class ScreenGrab(app.App):
                 else:
                     x += 1
             ctx.fill()
-
-    def _draw_web(self, ctx):
-        if self._wview >= 2 and self._web:
-            self._draw_qr_page(ctx, self._wview == 2 and self._web_ap is not None)
-            return
-        if self._wview and self._web:
-            self._draw_card(ctx)
-            _chevron(ctx, 96, 1)  # capture
-            _chevron(ctx, -96, -1)  # settings
-            return
-        ctx.font_size = 17
-        ctx.rgb(0.8, 0.85, 1.0).move_to(0, -88).text("Web")
-        ctx.font_size = 11
-        if self._web:
-            ctx.rgb(*ICON_GREEN).move_to(0, -69).text("on: " + self.web_url().replace("http://", ""))
-        else:
-            ctx.rgb(0.55, 0.6, 0.78).move_to(0, -69).text("off: browse, mirror, control")
-        ctx.font_size = 14
-        ctx.font_size = 13
-        for i in range(len(WEBROWS)):
-            y = -50 + 19 * i
-            sel = i == self._wset
-            if sel:
-                ctx.rgb(1.0, 0.55, 0.0).rectangle(-82, y - 9, 164, 18).fill()
-            ctx.rgb(0.0, 0.0, 0.0) if sel else ctx.rgb(0.9, 0.92, 1.0)
-            ctx.move_to(0, y).text(self._wlabel(i))
-        ctx.font_size = 11
-        if self.status or self._web_err:
-            ctx.rgb(*((1.0, 0.8, 0.3) if self.status else ICON_RED)).move_to(0, 68).text((self.status or self._web_err)[:26])
-        if self._web:
-            ctx.rgb(0.55, 0.6, 0.78).move_to(0, 84).text("UP: show details")
-        _chevron(ctx, 96, 1)  # capture
-        _chevron(ctx, -96, -1)  # settings
-
-    def _draw_settings(self, ctx):
-        self._draw_rows(ctx, "Settings", [self._slabel(i) for i in range(len(SETTINGS))], self._sset, "OK: change")
-        _chevron(ctx, 96, 1)  # back toward the web tile
-
-    def _draw_capture(self, ctx):
-        hint = "UP/DOWN  OK: done" if self._editing else "OK: change"
-        self._draw_rows(ctx, "Capture", [self._clabel(i) for i in range(len(CAPTURE))], self._cset, hint)
-        _chevron(ctx, 96, 1)  # main
-        _chevron(ctx, -96, -1)  # settings
-
-    def draw(self, ctx):
-        if self._unsupported:
-            ctx.rgb(0.05, 0.06, 0.10).rectangle(-120, -120, 240, 240).fill()
-            ctx.text_align = ctx.CENTER
-            ctx.text_baseline = ctx.MIDDLE
-            ctx.font_size = 16
-            ctx.rgb(1.0, 0.55, 0.0).move_to(0, -30).text("WARNING")
-            ctx.font_size = 13
-            ctx.rgb(0.8, 0.85, 1.0).move_to(0, -6).text("Screengrab can't run:")
-            ctx.move_to(0, 12).text("this firmware has no")
-            ctx.move_to(0, 30).text("display.get_framebuffer")
-            return
-        # The visible area is a circle a bit smaller than the 240px panel, so
-        # keep text near the top and bottom short and well inside it.
-        ctx.rgb(0.05, 0.06, 0.10).rectangle(-120, -120, 240, 240).fill()
-        ctx.save()
-        ctx.text_align = ctx.CENTER
-        ctx.text_baseline = ctx.MIDDLE
-        if self._face in (1, 5):
-            if self._face == 5:
-                self._draw_view(ctx)
-            else:
-                self._draw_tile(ctx)
-            ctx.restore()
-            self.draw_overlays(ctx)
-            return
-        if self._face in (2, 3, 4):
-            if self._face == 2:
-                self._draw_settings(ctx)
-            elif self._face == 4:
-                self._draw_web(ctx)
-            else:
-                self._draw_capture(ctx)
-            ctx.restore()
-            self.draw_overlays(ctx)
-            return
-        _chevron(ctx, 96, 1)  # storage tile
-        _chevron(ctx, -96, -1)  # capture tile
-        ctx.font_size = 16
-        ctx.rgb(*((0.4, 0.85, 1.0) if self._web else (0.8, 0.85, 1.0))).move_to(0, -86).text("Screengrab")
-        if self._tl_on:
-            state, color, label = "rec", ICON_RED, "Timelapse %s: %d" % (_fmt_secs(self._interval_s), self._tl_count)
-        elif self._failed:
-            state, color, label = "failed", ICON_RED, "Last save failed"
-        elif self._tname == "flash":
-            state, color, label = "flash", ICON_AMBER, "Saving to flash"
-        else:
-            state, color, label = "sd", ICON_GREEN, "Saving to " + self._tname
-        _draw_icon(ctx, 0, -50, 26, state, color)
-        ctx.font_size = 12
-        ctx.rgb(*color).move_to(0, -20).text(label[:22])
-        sd, flash = self._cnt
-        ctx.font_size = 17  # shot counts, a row of their own just above the options
-        ctx.rgb(*(ICON_GREEN if sd is not None else (0.4, 0.42, 0.5))).move_to(-44, 6).text(
-            "SD: %s" % ("-" if sd is None else sd)
-        )
-        ctx.rgb(*ICON_AMBER).move_to(40, 6).text("Flash: %d" % flash)
-        ctx.font_size = 15
-        for i in range(len(MENU)):
-            y = 30 + 26 * i
-            on, sel = self._enabled(i), i == self._sel
-            if sel:
-                ctx.rgb(1.0, 0.55, 0.0).rectangle(-76, y - 11, 152, 22).fill()
-            if on:
-                ctx.rgb(0.0, 0.0, 0.0) if sel else ctx.rgb(0.9, 0.92, 1.0)
-            else:
-                ctx.rgb(0.35, 0.2, 0.0) if sel else ctx.rgb(0.4, 0.42, 0.5)
-            ctx.move_to(0, y).text(MENU[i])
-        ctx.font_size = 12
-        if self.status:
-            ctx.rgb(1.0, 0.8, 0.3).move_to(0, 78).text(self.status[:20])
-        ctx.font_size = 11
-        ctx.rgb(0.6, 0.65, 0.8).move_to(0, 91).text("L+R = grab")
-        ctx.restore()
-        self.draw_overlays(ctx)
-
 
 __app_export__ = ScreenGrab  # pylint: disable=invalid-name
