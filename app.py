@@ -1149,7 +1149,7 @@ class ScreenGrab(app.App):
                 self._quit()
             else:
                 if self._web:
-                    eventbus.emit(ShowNotificationEvent(message="The web page is still on"))
+                    eventbus.emit(ShowNotificationEvent(message="Screengrab webserver running"))
                 self.minimise()
         elif page == "files":
             self._go("cards")

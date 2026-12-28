@@ -342,7 +342,7 @@ def test_leaving_with_the_web_page_on():
     a._quit = lambda: quits.append(1)
     a._web = FakeWeb()
     r.keys("F"); check(not quits and a.minimised == 1, "F hides the app while the web page is on, even set to Close")
-    check(SAID[-1] == "The web page is still on", "and says so")
+    check(SAID[-1] == "Screengrab webserver running", "and says so")
     a._web = None
     r.keys("F"); check(quits and a.minimised == 1, "with the page off, F closes it again")
     r.done()
