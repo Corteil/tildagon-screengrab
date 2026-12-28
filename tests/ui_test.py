@@ -348,6 +348,14 @@ def test_leaving_with_the_web_page_on():
     r.done()
 
 
+def test_web_names():
+    r = Rig()
+    sg.gc = types.SimpleNamespace(collect=lambda: 0, mem_free=lambda: 1 << 20)
+    names = [(s["name"], s["title"]) for s in r.a.web_status()["storages"]]
+    check(names == [("flash", "Badge"), ("sdcard_1", "BLUE (1)")], "the web page is told what the badge calls each storage")
+    r.done()
+
+
 def test_radio():
     r = Rig()
     a = r.a

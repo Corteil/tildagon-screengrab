@@ -89,6 +89,10 @@ async function api(path,body){
   if(!r.ok)throw new Error((await r.text())||r.status);
   return r.json();
 }
+// What the badge calls a storage: "Badge", "BLUE (6)". Its name in requests is another one.
+const called=n=>((st&&st.storages.find(x=>x.name===n))||{}).title||n;
+const esc=t=>t.replace(/[&<>"]/g,c=>`&#${c.charCodeAt(0)};`);
+const places=()=>st.storages.map(x=>`<option value="${esc(x.name)}">${esc(called(x.name))}</option>`).join('');
 const fmtB=n=>n==null?'?':n>=2**30?(n/2**30).toFixed(1)+' GB':n>=2**20?(n>>20)+' MB':(n>>10)+' KB';
 function pretty(n){
   const m=/^shot_(\d+)_(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)(\d\d)\.png$/.exec(n);
@@ -97,12 +101,12 @@ function pretty(n){
 }
 async function status(){
   try{st=await api('/api/status')}catch(e){away=true;$('sum').textContent='No answer from the badge, trying again…';return}
-  away=false;const s=st.storages.map(x=>`${x.name}: ${x.count} shots, ${fmtB(x.free)} free`).join(' · ');
-  $('sum').textContent=`saving to ${st.target} · ${s}`+(st.timelapse.on?` · ⏺ timelapse ${st.timelapse.count}`:'')+(st.clock?'':' · clock not set');
+  away=false;const s=st.storages.map(x=>`${called(x.name)}: ${x.count} shot${x.count===1?'':'s'}, ${fmtB(x.free)} free`).join(' · ');
+  $('sum').textContent=`Saving to ${called(st.target)} · ${s}`+(st.timelapse.on?` · ⏺ timelapse ${st.timelapse.count}`:'')+(st.clock?'':' · clock not set');
   const sel=$('store'),cur=sel.value;
-  sel.innerHTML=st.storages.map(x=>`<option>${x.name}</option>`).join('');sel.value=cur||st.target;
+  sel.innerHTML=places();sel.value=cur||st.target;
   const so=$('saveto');
-  if(document.activeElement!==so){so.innerHTML='<option value="">auto</option>'+st.storages.map(x=>`<option>${x.name}</option>`).join('');so.value=st.save_to||''}
+  if(document.activeElement!==so){so.innerHTML='<option value="">Auto</option>'+places();so.value=st.save_to||''}
   $('cdelay').innerHTML=st.delays.filter(d=>d).map(d=>`<option>${d}</option>`).join('');
   if(document.activeElement!==$('tlint'))$('tlint').value=st.interval;
   $('mask').checked=st.mask;
@@ -127,8 +131,8 @@ function card(storage,s){
   const mk=(txt,fn,cls)=>{const b=document.createElement('button');b.textContent=txt;b.className=cls||'';b.onclick=fn;acts.append(b)};
   mk('Open',()=>window.open(a));
   mk('Download',()=>location.href=a+'?dl=1');
-  for(const o of st.storages)if(o.name!==storage)mk('→ '+o.name,async()=>{
-    try{await api('/api/move',{storage,name:s.n,to:o.name});d.remove();say('Moved to '+o.name);status()}catch(e){say(e.message,1)}});
+  for(const o of st.storages)if(o.name!==storage)mk('→ '+called(o.name),async()=>{
+    try{await api('/api/move',{storage,name:s.n,to:o.name});d.remove();say('Moved to '+called(o.name));status()}catch(e){say(e.message,1)}});
   mk('Delete',async()=>{if(!confirm('Delete '+s.n+'?'))return;
     try{await api('/api/delete',{storage,name:s.n});d.remove();status()}catch(e){say(e.message,1)}},'bad');
   d.append(acts);return d;

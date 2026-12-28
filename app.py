@@ -624,7 +624,7 @@ class ScreenGrab(app.App):
         return {
             "target": self._target_name(cards),
             "storages": [
-                {"name": n, "count": len(self._shots(d)), "free": self._free_cached(n)}
+                {"name": n, "title": self._title(n), "count": len(self._shots(d)), "free": self._free_cached(n)}
                 for n, d in self._storages()
             ],
             "timelapse": {"on": self._tl_on, "count": self._tl_count},
