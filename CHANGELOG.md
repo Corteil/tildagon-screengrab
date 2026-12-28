@@ -1,6 +1,6 @@
 # Changelog
 
-## Not released yet
+## 1.2.0
 
 - **New pages, in the style of our other apps.** One menu (Screengrabs, Time-lapse, Web page, Settings) instead of tiles
   to the left and right. Larger text, and three colour sets: normal, high contrast, colour blind.
@@ -9,6 +9,10 @@
 - Deleting asks first, with "Keep" picked. Moving one shot no longer asks. Move all shows how far it is, and F stops it.
 - "Move all" and "Delete all" are in the badge's list of shots.
 - Hints name the keys of a keyboard after a press on one. F gets out on firmware that can't take shots.
+- The web page stays up better: on your Wi-Fi the radio is kept awake while it is on, it follows a new address, and one
+  error no longer ends it. In the browser, what failed is tried again.
+- With the web page on, F hides the app and never closes it, and says "Screengrab webserver running".
+- The web page calls storages what the badge does: "Badge" and "BLUE (6)", not "flash" and "sdcard_6".
 - `tests/render.py` draws every page and checks that the text fits.
 
 ## 1.1.0

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Make a release: just the files the badge needs, alone on the `release` branch, with a tag.
 
-    python3 tools/make_release.py 1.1.0             # build into build/<app> and check: nothing is committed
-    python3 tools/make_release.py 1.1.0 --commit    # and commit it to `release`, tagged v1.1.0, here only
-    python3 tools/make_release.py 1.1.0 --push      # push that branch and tag
+    python3 tools/make_release.py 1.2.0             # build into build/<app> and check: nothing is committed
+    python3 tools/make_release.py 1.2.0 --commit    # and commit it to `release`, tagged v1.1.0, here only
+    python3 tools/make_release.py 1.2.0 --push      # push that branch and tag
 
 tools/release.json says which files, and which of them to compile. The badge's app store installs
 what a GitHub release's tag points at, so that is what has to be committed; main stays source.
